@@ -14,7 +14,7 @@ public:
         : timeout_seconds_(timeout_seconds), max_response_size_(max_response_size) {}
 
     HttpResponse forward(const HttpRequest& req, const std::string& extra_headers = "");
-    HttpResponse fetch_raw(const std::string& host, int port, const std::string& request_payload);
+    HttpResponse fetch_raw(const std::string& host, int port, const std::string& request_payload, bool expect_no_body = false);
 };
 
 #endif // ORIGIN_CLIENT_HPP

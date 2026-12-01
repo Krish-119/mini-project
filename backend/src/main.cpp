@@ -14,6 +14,12 @@ void signal_handler(int signum) {
 
 int main(int argc, char* argv[]) {
     std::string config_path = "config/proxy.conf";
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "-c" && i + 1 < argc) {
+            config_path = argv[i + 1];
+            break;
+        }
+    }
 
     ProxyConfig config = ProxyConfig::loadFromFile(config_path);
 
@@ -21,12 +27,17 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-c" && i + 1 < argc) {
-            config_path = argv[++i];
-            config = ProxyConfig::loadFromFile(config_path);
+            ++i;
         } else if (arg == "-p" && i + 1 < argc) {
             config.port = std::stoi(argv[++i]);
         } else if (arg == "-t" && i + 1 < argc) {
             config.worker_threads = std::stoi(argv[++i]);
+        } else if (arg == "--origin-host" && i + 1 < argc) {
+            config.origin_host = argv[++i];
+        } else if (arg == "--origin-port" && i + 1 < argc) {
+            config.origin_port = std::stoi(argv[++i]);
+        } else if (arg == "--allow-external") {
+            config.allow_external_origins = true;
         } else if (arg == "--policy" && i + 1 < argc) {
             config.cache_policy = argv[++i];
         } else if (arg == "--cluster") {
@@ -37,18 +48,22 @@ int main(int argc, char* argv[]) {
             config.peer_port = std::stoi(argv[++i]);
         } else if (arg == "-h" || arg == "--help") {
             std::cout << "Usage: " << argv[0] << " [options]\n"
-                      << "  -c <file>          Path to configuration file (default: config/proxy.conf)\n"
-                      << "  -p <port>          Port number to listen on (default: 8080)\n"
-                      << "  -t <threads>       Worker thread pool count (default: 8)\n"
-                      << "  --policy <LRU|LFU> Cache eviction policy\n"
-                      << "  --cluster          Enable distributed peer caching\n"
-                      << "  --node-id <id>     Unique node ID in cluster\n"
-                      << "  --peer-port <port> Peer proxy port\n"
-                      << "  -h, --help         Show this help message\n";
+                      << "  -c <file>            Path to configuration file (default: config/proxy.conf)\n"
+                      << "  -p <port>            Port number to listen on (default: 8080)\n"
+                      << "  -t <threads>         Worker thread pool count (default: 8)\n"
+                      << "  --origin-host <ip>   Default origin server host/IP (e.g. Laptop 3 IP)\n"
+                      << "  --origin-port <port> Default origin server port (default: 9000)\n"
+                      << "  --allow-external     Allow forwarding to external non-LAN hosts\n"
+                      << "  --policy <LRU|LFU>   Cache eviction policy\n"
+                      << "  --cluster            Enable distributed peer caching\n"
+                      << "  --node-id <id>       Unique node ID in cluster\n"
+                      << "  --peer-port <port>   Peer proxy port\n"
+                      << "  -h, --help           Show this help message\n";
             return 0;
         }
     }
 
+    signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 

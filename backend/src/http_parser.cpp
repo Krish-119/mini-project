@@ -14,6 +14,62 @@ std::string HttpParser::to_lower(const std::string& str) {
     return s;
 }
 
+bool HttpParser::parse_url_target(const std::string& url, std::string& scheme, std::string& host, int& port, std::string& path) {
+    scheme = "http";
+    port = 80;
+    std::string without_scheme;
+
+    if (url.rfind("http://", 0) == 0) {
+        scheme = "http";
+        without_scheme = url.substr(7);
+    } else if (url.rfind("https://", 0) == 0) {
+        scheme = "https";
+        port = 443;
+        without_scheme = url.substr(8);
+    } else {
+        return false;
+    }
+
+    size_t slash_pos = without_scheme.find('/');
+    std::string host_port = (slash_pos != std::string::npos) ? without_scheme.substr(0, slash_pos) : without_scheme;
+    path = (slash_pos != std::string::npos) ? without_scheme.substr(slash_pos) : "/";
+    if (host_port.empty()) return false;
+
+    size_t colon_pos = host_port.find(':');
+    if (colon_pos != std::string::npos) {
+        host = host_port.substr(0, colon_pos);
+        std::string port_str = host_port.substr(colon_pos + 1);
+        if (host.empty() || port_str.empty()) return false;
+        try {
+            size_t idx = 0;
+            int p = std::stoi(port_str, &idx);
+            if (idx != port_str.size() || p < 1 || p > 65535) return false;
+            port = p;
+        } catch (...) {
+            return false;
+        }
+    } else {
+        host = host_port;
+    }
+
+    if (path.empty()) path = "/";
+    return !host.empty();
+}
+
+void HttpParser::rebuild_cache_key(HttpRequest& req) {
+    if (!req.host.empty()) {
+        std::ostringstream key_stream;
+        key_stream << (req.scheme.empty() ? "http" : req.scheme) << "://" << req.host;
+        if (req.port != 80 && req.port != 443) {
+            key_stream << ":" << req.port;
+        }
+        key_stream << (req.path.empty() ? "/" : req.path);
+        req.full_cache_key = key_stream.str();
+    } else {
+        req.full_cache_key = req.path.empty() ? "/" : req.path;
+    }
+}
+
 HttpRequest HttpParser::parse_request(const std::string& raw_data) {
     HttpRequest req;
     req.raw = raw_data;
@@ -28,6 +84,7 @@ HttpRequest HttpParser::parse_request(const std::string& raw_data) {
     std::string request_line;
     if (!std::getline(stream, request_line)) {
         req.is_valid = false;
+        req.reject_reason = "Empty request line";
         return req;
     }
 
@@ -40,7 +97,24 @@ HttpRequest HttpParser::parse_request(const std::string& raw_data) {
     std::istringstream line_stream(request_line);
     if (!(line_stream >> req.method >> req.uri >> req.version)) {
         req.is_valid = false;
+        req.reject_reason = "Malformed request line";
         return req;
+    }
+
+    // Validate HTTP version
+    if (req.version != "HTTP/1.1" && req.version != "HTTP/1.0") {
+        req.is_valid = false;
+        req.reject_reason = "Unsupported HTTP version";
+        return req;
+    }
+
+    // Validate method token
+    for (unsigned char c : req.method) {
+        if (!std::isupper(c)) {
+            req.is_valid = false;
+            req.reject_reason = "Invalid HTTP method";
+            return req;
+        }
     }
 
     // Parse headers
@@ -66,36 +140,41 @@ HttpRequest HttpParser::parse_request(const std::string& raw_data) {
 
     // Check if URI is absolute
     std::string uri = req.uri;
-    if (uri.rfind("http://", 0) == 0) {
-        std::string without_scheme = uri.substr(7);
-        size_t slash_pos = without_scheme.find('/');
-        std::string host_port = (slash_pos != std::string::npos) ? without_scheme.substr(0, slash_pos) : without_scheme;
-        req.path = (slash_pos != std::string::npos) ? without_scheme.substr(slash_pos) : "/";
-
-        size_t colon_pos = host_port.find(':');
-        if (colon_pos != std::string::npos) {
-            req.host = host_port.substr(0, colon_pos);
-            try {
-                req.port = std::stoi(host_port.substr(colon_pos + 1));
-            } catch (...) {
-                req.port = 80;
-            }
-        } else {
-            req.host = host_port;
-            req.port = 80;
+    if (uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0) {
+        req.is_absolute_uri = true;
+        if (!parse_url_target(uri, req.scheme, req.host, req.port, req.path)) {
+            req.is_valid = false;
+            req.reject_reason = "Invalid absolute URI or port";
+            return req;
         }
     } else {
-        // Relative URI
+        // Relative URI (origin-form or authority-form)
+        req.is_absolute_uri = false;
         req.path = uri;
         std::string host_header = req.get_header("host");
         if (!host_header.empty()) {
             size_t colon_pos = host_header.find(':');
             if (colon_pos != std::string::npos) {
                 req.host = host_header.substr(0, colon_pos);
+                std::string port_str = host_header.substr(colon_pos + 1);
+                if (req.host.empty() || port_str.empty()) {
+                    req.is_valid = false;
+                    req.reject_reason = "Invalid Host header";
+                    return req;
+                }
                 try {
-                    req.port = std::stoi(host_header.substr(colon_pos + 1));
+                    size_t idx = 0;
+                    int p = std::stoi(port_str, &idx);
+                    if (idx != port_str.size() || p < 1 || p > 65535) {
+                        req.is_valid = false;
+                        req.reject_reason = "Invalid port in Host header";
+                        return req;
+                    }
+                    req.port = p;
                 } catch (...) {
-                    req.port = 80;
+                    req.is_valid = false;
+                    req.reject_reason = "Invalid port in Host header";
+                    return req;
                 }
             } else {
                 req.host = host_header;
@@ -113,20 +192,12 @@ HttpRequest HttpParser::parse_request(const std::string& raw_data) {
     }
 
     // Construct full cache key
-    if (!req.host.empty()) {
-        std::ostringstream key_stream;
-        key_stream << req.scheme << "://" << req.host;
-        if (req.port != 80 && req.port != 443) {
-            key_stream << ":" << req.port;
-        }
-        key_stream << req.path;
-        req.full_cache_key = key_stream.str();
-    } else {
-        req.full_cache_key = req.path;
-    }
+    rebuild_cache_key(req);
 
     // Route classifications
-    if (req.path.rfind("/api/", 0) == 0) {
+    if (req.path == "/proxy" || req.path.rfind("/proxy?", 0) == 0) {
+        req.is_proxy_fetch = true;
+    } else if (req.path.rfind("/api/", 0) == 0) {
         req.is_api_request = true;
     } else if (req.path.rfind("/peer/", 0) == 0) {
         req.is_peer_request = true;
@@ -226,6 +297,8 @@ HttpResponse HttpParser::parse_response(const std::string& raw_data) {
             }
         }
         res.body = decoded_body;
+        res.remove_header("transfer-encoding");
+        res.set_header("Content-Length", std::to_string(res.body.size()));
     }
 
     res.is_valid = (res.status_code > 0);

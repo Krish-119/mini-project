@@ -7,11 +7,19 @@
 #include <sstream>
 #include <iostream>
 #include <algorithm>
+#include <cstdlib>
 
 struct ProxyConfig {
     int port = 8080;
     std::string bind_address = "0.0.0.0";
     int backlog = 128;
+
+    // Default Origin Server (for Laptop 3 in 3-laptop setup or direct gateway requests)
+    std::string origin_host = "127.0.0.1";
+    int origin_port = 9000;
+
+    // Security: restrict open-proxy forwarding to configured origin & local/LAN IPs by default
+    bool allow_external_origins = false;
 
     // Concurrency & Traffic Management
     int worker_threads = 8;
@@ -80,9 +88,12 @@ struct ProxyConfig {
             trim(val);
 
             try {
-                if (key == "port") config.port = std::stoi(val);
+                if (key == "port" || key == "proxy_port") config.port = std::stoi(val);
                 else if (key == "bind_address") config.bind_address = val;
                 else if (key == "backlog") config.backlog = std::stoi(val);
+                else if (key == "origin_host") config.origin_host = val;
+                else if (key == "origin_port") config.origin_port = std::stoi(val);
+                else if (key == "allow_external_origins") config.allow_external_origins = (val == "true" || val == "1");
                 else if (key == "worker_threads") config.worker_threads = std::stoi(val);
                 else if (key == "max_queue_size") config.max_queue_size = std::stoul(val);
                 else if (key == "queue_timeout_ms") config.queue_timeout_ms = std::stoi(val);
@@ -93,7 +104,7 @@ struct ProxyConfig {
                 else if (key == "cache_enabled") config.cache_enabled = (val == "true" || val == "1");
                 else if (key == "cache_policy") config.cache_policy = val;
                 else if (key == "max_cache_entries") config.max_cache_entries = std::stoul(val);
-                else if (key == "max_cache_memory_mb") config.max_cache_memory_mb = std::stoul(val);
+                else if (key == "max_cache_memory_mb" || key == "cache_limit_mb") config.max_cache_memory_mb = std::stoul(val);
                 else if (key == "default_ttl_seconds") config.default_ttl_seconds = std::stoi(val);
                 else if (key == "max_cache_object_size_kb") config.max_cache_object_size_kb = std::stoul(val);
                 else if (key == "cluster_enabled") config.cluster_enabled = (val == "true" || val == "1");
@@ -105,7 +116,27 @@ struct ProxyConfig {
                 // Ignore parse errors on individual lines
             }
         }
+        applyEnvOverrides(config);
         return config;
+    }
+
+    static void applyEnvOverrides(ProxyConfig& config) {
+        auto get_env = [](const char* name) -> std::string {
+            const char* v = std::getenv(name);
+            return v ? std::string(v) : "";
+        };
+        try {
+            if (auto v = get_env("ORIGIN_HOST"); !v.empty()) config.origin_host = v;
+            if (auto v = get_env("ORIGIN_PORT"); !v.empty()) config.origin_port = std::stoi(v);
+            if (auto v = get_env("PROXY_PORT"); !v.empty()) config.port = std::stoi(v);
+            if (auto v = get_env("WORKER_THREADS"); !v.empty()) config.worker_threads = std::stoi(v);
+            if (auto v = get_env("CACHE_LIMIT_MB"); !v.empty()) config.max_cache_memory_mb = std::stoul(v);
+            if (auto v = get_env("ALLOW_EXTERNAL_ORIGINS"); !v.empty()) {
+                config.allow_external_origins = (v == "true" || v == "1");
+            }
+        } catch (...) {
+            // Ignore malformed environment variable overrides
+        }
     }
 };
 

@@ -24,8 +24,9 @@ private:
     std::atomic<bool> is_running_{false};
 
     void handle_client_connection(int client_fd);
+    bool is_allowed_origin(const std::string& host, int port) const;
     void send_503_rejection(int client_fd, const std::string& reason);
-    void send_response(int client_fd, const HttpResponse& res, const std::string& cache_status, double latency_ms);
+    void send_response(int client_fd, const HttpResponse& res, const std::string& cache_status, double latency_ms, bool is_head = false);
 
 public:
     explicit ProxyServer(const ProxyConfig& config);

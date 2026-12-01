@@ -29,9 +29,12 @@ struct HttpRequest {
     std::string body;
 
     bool is_valid = false;
+    bool is_absolute_uri = false;
     bool is_api_request = false;
     bool is_static_request = false;
     bool is_peer_request = false;
+    bool is_proxy_fetch = false;
+    std::string reject_reason;
 
     std::string get_header(const std::string& key) const {
         std::string lower_key = key;
@@ -72,7 +75,29 @@ struct HttpResponse {
         std::string lower_key = key;
         std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(), ::tolower);
         headers[lower_key] = value;
+        for (auto& kv : raw_headers) {
+            std::string existing_lower = kv.first;
+            std::transform(existing_lower.begin(), existing_lower.end(), existing_lower.begin(), ::tolower);
+            if (existing_lower == lower_key) {
+                kv.second = value;
+                return;
+            }
+        }
         raw_headers.emplace_back(key, value);
+    }
+
+    void remove_header(const std::string& key) {
+        std::string lower_key = key;
+        std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(), ::tolower);
+        headers.erase(lower_key);
+        raw_headers.erase(
+            std::remove_if(raw_headers.begin(), raw_headers.end(),
+                [&lower_key](const std::pair<std::string, std::string>& kv) {
+                    std::string k = kv.first;
+                    std::transform(k.begin(), k.end(), k.begin(), ::tolower);
+                    return k == lower_key;
+                }),
+            raw_headers.end());
     }
 
     std::string serialize() const {
@@ -91,6 +116,8 @@ class HttpParser {
 public:
     static HttpRequest parse_request(const std::string& raw_data);
     static HttpResponse parse_response(const std::string& raw_data);
+    static void rebuild_cache_key(HttpRequest& req);
+    static bool parse_url_target(const std::string& url, std::string& scheme, std::string& host, int& port, std::string& path);
     static std::string build_forward_request(const HttpRequest& req, const std::string& extra_headers = "");
     static std::string build_response(int status_code, const std::string& status_text, 
                                       const std::string& content_type, const std::string& body,

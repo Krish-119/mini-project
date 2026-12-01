@@ -106,12 +106,14 @@ bool ApiHandler::handle_api_request(const HttpRequest& req, HttpResponse& out_re
 
     // GET /api/workers
     if (req.path == "/api/workers") {
+        size_t active_w = MetricsEngine::instance().get_active_workers();
         out_res.status_code = 200;
         out_res.status_text = "OK";
         std::ostringstream json;
         json << "{\n"
              << "  \"total_workers\": " << config_.worker_threads << ",\n"
-             << "  \"active_workers\": " << (config_.worker_threads - MetricsEngine::instance().to_json_string().find("\"idle_workers\": ") != std::string::npos ? config_.worker_threads : 0) << ",\n"
+             << "  \"active_workers\": " << active_w << ",\n"
+             << "  \"idle_workers\": " << (config_.worker_threads > static_cast<int>(active_w) ? config_.worker_threads - static_cast<int>(active_w) : 0) << ",\n"
              << "  \"queue_length\": " << thread_pool_.get_queue_size() << ",\n"
              << "  \"queue_capacity\": " << thread_pool_.get_queue_capacity() << ",\n"
              << "  \"avg_queue_wait_ms\": " << thread_pool_.get_avg_queue_wait_ms() << ",\n"

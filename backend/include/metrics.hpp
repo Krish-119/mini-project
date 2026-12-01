@@ -42,6 +42,13 @@ private:
     CacheMetrics lfu_metrics_;
     std::string current_policy_ = "LRU";
 
+    // Runtime configuration metadata for dashboard
+    std::string node_id_ = "node-1";
+    std::string origin_host_ = "127.0.0.1";
+    int origin_port_ = 9000;
+    size_t max_cache_entries_ = 1000;
+    size_t max_cache_memory_mb_ = 64;
+
     // Latency tracking (sliding window of last 1000 requests)
     mutable std::mutex latency_mutex_;
     std::deque<double> response_times_ms_;
@@ -74,6 +81,23 @@ public:
 
     void set_idle_workers(size_t idle) {
         idle_workers_.store(idle);
+    }
+
+    void set_runtime_info(const std::string& node_id, const std::string& origin_host, int origin_port,
+                          size_t max_cache_entries, size_t max_cache_memory_mb) {
+        node_id_ = node_id;
+        origin_host_ = origin_host;
+        origin_port_ = origin_port;
+        max_cache_entries_ = max_cache_entries;
+        max_cache_memory_mb_ = max_cache_memory_mb;
+    }
+
+    size_t get_active_connections() const {
+        return active_connections_.load();
+    }
+
+    size_t get_active_workers() const {
+        return active_workers_.load();
     }
 
     void record_request() {

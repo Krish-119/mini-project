@@ -41,6 +41,33 @@ bool test_http_parser() {
     TEST_ASSERT(res.body == "Hello, World!", "Body must match");
     TEST_ASSERT(res.get_header("content-length") == "13", "Header must match");
 
+    // Test absolute URI proxy request and validation
+    std::string abs_req_str = "GET http://192.168.1.30:9000/hello HTTP/1.1\r\nHost: 192.168.1.30:9000\r\n\r\n";
+    HttpRequest abs_req = HttpParser::parse_request(abs_req_str);
+    TEST_ASSERT(abs_req.is_valid && abs_req.is_absolute_uri, "Absolute proxy URI must parse");
+    TEST_ASSERT(abs_req.host == "192.168.1.30" && abs_req.port == 9000 && abs_req.path == "/hello", "Target extracted");
+    TEST_ASSERT(abs_req.full_cache_key == "http://192.168.1.30:9000/hello", "Absolute cache key match");
+
+    // Test invalid port rejection
+    HttpRequest bad_port = HttpParser::parse_request("GET http://192.168.1.30:99999/hello HTTP/1.1\r\n\r\n");
+    TEST_ASSERT(!bad_port.is_valid, "Out-of-range port must be rejected");
+
+    // Test set_header updates in-place without duplication
+    res.set_header("X-Proxy-Cache", "MISS");
+    res.set_header("X-Proxy-Cache", "HIT");
+    int xpc_count = 0;
+    for (const auto& kv : res.raw_headers) {
+        if (HttpParser::to_lower(kv.first) == "x-proxy-cache") xpc_count++;
+    }
+    TEST_ASSERT(xpc_count == 1 && res.get_header("x-proxy-cache") == "HIT", "set_header must overwrite without duplicate");
+
+    // Test chunked response decoding removes Transfer-Encoding
+    std::string chunked_raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n0\r\n\r\n";
+    HttpResponse chunked_res = HttpParser::parse_response(chunked_raw);
+    TEST_ASSERT(chunked_res.body == "Hello", "Chunked body decoded");
+    TEST_ASSERT(chunked_res.get_header("transfer-encoding").empty(), "Transfer-Encoding removed after decoding");
+    TEST_ASSERT(chunked_res.get_header("content-length") == "5", "Content-Length set after decoding");
+
     std::cout << "  [PASS] HTTP Parser works correctly." << std::endl;
     return true;
 }
@@ -174,8 +201,11 @@ bool test_bounded_queue_backpressure() {
     TEST_ASSERT(queue.get_total_rejected() == 1, "Rejected counter should be 1");
 
     int item = 0;
-    TEST_ASSERT(queue.pop(item) && item == 10, "Pop should return item 10");
+    TEST_ASSERT(queue.pop(item) && item == 10, "Pop should return item 10 (FIFO)");
+    TEST_ASSERT(queue.pop(item) && item == 20, "Pop should return item 20 (FIFO)");
+    TEST_ASSERT(queue.pop(item) && item == 30, "Pop should return item 30 (FIFO)");
     TEST_ASSERT(queue.try_push(50, 0), "Push should succeed after pop");
+    TEST_ASSERT(queue.pop(item) && item == 50, "Pop should return item 50");
 
     std::cout << "  [PASS] Bounded Queue & Backpressure Rejection verified." << std::endl;
     return true;
@@ -245,6 +275,53 @@ bool test_origin_failure_handling() {
     return true;
 }
 
+bool test_cache_capacity_and_thread_safety() {
+    std::cout << "[Test 8] Testing Cache Capacity Eviction & Multi-Threaded Synchronization..." << std::endl;
+
+    ProxyConfig cfg;
+    cfg.cache_enabled = true;
+    cfg.cache_policy = "LRU";
+    cfg.max_cache_entries = 3;
+    cfg.max_cache_memory_mb = 10;
+    cfg.default_ttl_seconds = 60;
+
+    CacheManager mgr(cfg);
+    for (int i = 1; i <= 4; ++i) {
+        CacheEntry e;
+        e.key = "http://origin:9000/item/" + std::to_string(i);
+        e.body = "data-" + std::to_string(i);
+        e.ttl_seconds = 60;
+        e.creation_time = std::chrono::system_clock::now();
+        mgr.insert(e.key, e);
+    }
+    TEST_ASSERT(mgr.get_entry_count() == 3, "Entry count must not exceed max_cache_entries=3");
+    CacheEntry out;
+    TEST_ASSERT(mgr.lookup("http://origin:9000/item/1", out) == CacheLookupResult::MISS, "Oldest entry /item/1 must be evicted");
+    TEST_ASSERT(mgr.lookup("http://origin:9000/item/4", out) == CacheLookupResult::HIT, "Newest entry /item/4 must be present");
+
+    // Concurrent multi-threaded reads/writes
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 8; ++t) {
+        workers.emplace_back([&mgr, t]() {
+            for (int k = 0; k < 50; ++k) {
+                CacheEntry ce;
+                ce.key = "http://origin:9000/thread/" + std::to_string((t + k) % 5);
+                ce.body = "payload-" + std::to_string(t);
+                ce.ttl_seconds = 60;
+                ce.creation_time = std::chrono::system_clock::now();
+                mgr.insert(ce.key, ce);
+                CacheEntry got;
+                mgr.lookup(ce.key, got);
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+    TEST_ASSERT(mgr.get_entry_count() <= 3, "Concurrent access must respect capacity without corruption");
+
+    std::cout << "  [PASS] Cache capacity eviction & thread synchronization verified." << std::endl;
+    return true;
+}
+
 int main() {
     std::cout << "==================================================" << std::endl;
     std::cout << "  HTTP Proxy Server with Caching - Unit & System Tests" << std::endl;
@@ -258,10 +335,11 @@ int main() {
     all_passed &= test_bounded_queue_backpressure();
     all_passed &= test_cache_manager_revalidation_and_policy_switch();
     all_passed &= test_origin_failure_handling();
+    all_passed &= test_cache_capacity_and_thread_safety();
 
     std::cout << "==================================================" << std::endl;
     if (all_passed) {
-        std::cout << ">>> ALL 7 TEST SUITES PASSED SUCCESSFULLY! <<<" << std::endl;
+        std::cout << ">>> ALL 8 TEST SUITES PASSED SUCCESSFULLY! <<<" << std::endl;
         return 0;
     } else {
         std::cerr << ">>> SOME TESTS FAILED! <<<" << std::endl;

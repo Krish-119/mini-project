@@ -41,6 +41,9 @@ std::string MetricsEngine::to_json_string() const {
     json << std::fixed << std::setprecision(2);
     json << "{\n";
     json << "  \"status\": \"healthy\",\n";
+    json << "  \"node_id\": \"" << node_id_ << "\",\n";
+    json << "  \"origin_host\": \"" << origin_host_ << "\",\n";
+    json << "  \"origin_port\": " << origin_port_ << ",\n";
     json << "  \"uptime_seconds\": " << get_uptime_seconds() << ",\n";
     json << "  \"policy\": \"" << current_policy_ << "\",\n";
     json << "  \"total_requests\": " << total << ",\n";
@@ -52,6 +55,8 @@ std::string MetricsEngine::to_json_string() const {
     json << "  \"cache_hit_ratio_percent\": " << hit_ratio << ",\n";
     json << "  \"cache_memory_bytes\": " << mem_bytes << ",\n";
     json << "  \"cache_memory_mb\": " << (static_cast<double>(mem_bytes) / (1024.0 * 1024.0)) << ",\n";
+    json << "  \"cache_capacity_entries\": " << max_cache_entries_ << ",\n";
+    json << "  \"cache_capacity_mb\": " << max_cache_memory_mb_ << ",\n";
     json << "  \"cache_entries\": " << entries << ",\n";
     json << "  \"cache_evictions\": " << evicts << ",\n";
     json << "  \"cache_expired_count\": " << expired << ",\n";
