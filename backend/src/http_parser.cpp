@@ -199,9 +199,7 @@ HttpRequest HttpParser::parse_request(const std::string& raw_data) {
         req.is_proxy_fetch = true;
     } else if (req.path.rfind("/api/", 0) == 0) {
         req.is_api_request = true;
-    } else if (req.path.rfind("/peer/", 0) == 0) {
-        req.is_peer_request = true;
-    } else if (req.path == "/" || req.path == "/index.html" || 
+    } else if (req.path == "/" || req.path == "/index.html" ||
                req.path.rfind("/css/", 0) == 0 || req.path.rfind("/js/", 0) == 0 ||
                req.path.rfind("/assets/", 0) == 0) {
         req.is_static_request = true;

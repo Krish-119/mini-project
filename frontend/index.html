@@ -6,8 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HTTP Proxy Server with Caching</title>
     <link rel="stylesheet" href="css/styles.css" />
-    <!-- Chart.js CDN -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
 <body>
     <!-- Sidebar Navigation -->
@@ -16,17 +14,17 @@
             <div class="logo-icon">⚡</div>
             <div class="logo-text">
                 <h1>Proxy&nbsp;Cache</h1>
-                <p>v1.0.0</p>
+                <p>LRU • 8 Workers</p>
             </div>
         </div>
         <ul class="nav-menu">
             <li class="nav-item active" data-tab="dashboard"><button class="nav-btn"><span class="nav-icon">📊</span>Dashboard</button></li>
-            <li class="nav-item" data-tab="browser"><button class="nav-btn"><span class="nav-icon">🌐</span>Mini‑Browser</button></li>
-            <li class="nav-item" data-tab="cache"><button class="nav-btn"><span class="nav-icon">🗄️</span>Cache&nbsp;Analytics</button></li>
+            <li class="nav-item" data-tab="browser"><button class="nav-btn"><span class="nav-icon">🌐</span>Request&nbsp;Tester</button></li>
+            <li class="nav-item" data-tab="cache"><button class="nav-btn"><span class="nav-icon">🗄️</span>Cache&nbsp;Entries</button></li>
         </ul>
         <div class="sidebar-footer">
             <div class="cluster-pill">
-                <span>Node:</span> <strong id="node-id">node-1</strong>
+                <span>Status:</span> <strong id="proxy-status">healthy</strong>
                 <span class="status-dot" title="healthy"></span>
             </div>
             <button class="btn-outline" id="theme-toggle">Toggle Light/Dark</button>
@@ -48,37 +46,25 @@
             <!-- Dashboard Tab -->
             <div class="tab-content active" id="dashboard-tab">
                 <div class="metrics-grid" id="metrics-grid"></div>
-                <div class="charts-grid">
-                    <div class="chart-card">
-                        <div class="chart-header"><h3>Cache HIT vs MISS</h3></div>
-                        <canvas id="hitMissChart" class="chart-container"></canvas>
+                <div class="chart-card">
+                    <div class="chart-header">
+                        <h3>Cache HIT vs MISS Ratio</h3>
+                        <span id="hit-ratio-summary">0.00%</span>
                     </div>
-                    <div class="chart-card">
-                        <div class="chart-header"><h3>Response Time (ms)</h3></div>
-                        <canvas id="responseTimeChart" class="chart-container"></canvas>
-                    </div>
-                    <div class="chart-card">
-                        <div class="chart-header"><h3>Throughput (req/s)</h3></div>
-                        <canvas id="throughputChart" class="chart-container"></canvas>
-                    </div>
-                    <div class="chart-card">
-                        <div class="chart-header"><h3>Cache Memory Usage (MB)</h3></div>
-                        <canvas id="memoryChart" class="chart-container"></canvas>
+                    <div class="progress-bar" style="height: 18px;">
+                        <div class="progress-fill success" id="hit-ratio-bar" style="width: 0%;"></div>
                     </div>
                 </div>
             </div>
 
-            <!-- Mini‑Browser Tab -->
+            <!-- Request Tester Tab -->
             <div class="tab-content" id="browser-tab">
                 <div class="browser-panel">
                     <div class="browser-header">
                         <div class="browser-bar">
-                            <select class="method-select" id="method-select">
-                                <option>GET</option>
-                                <option>HEAD</option>
-                            </select>
-                            <input type="text" class="url-input" id="url-input" placeholder="Enter URL (e.g. http://example.com)" />
-                            <button class="btn-primary" id="go-btn">▶ Go</button>
+                            <span class="policy-badge">GET</span>
+                            <input type="text" class="url-input" id="url-input" placeholder="Enter HTTP URL (e.g. http://192.168.1.30:9000/hello)" />
+                            <button class="btn-primary" id="go-btn">▶ Send</button>
                         </div>
                         <div class="preset-pills">
                             <span>Presets:</span>
@@ -88,7 +74,6 @@
                             <span class="preset-pill" data-path="/products">Products</span>
                             <span class="preset-pill" data-path="/fast">Fast</span>
                             <span class="preset-pill" data-path="/slow">Slow</span>
-                            <span class="preset-pill" data-path="/revalidate">Revalidate</span>
                             <span class="preset-pill" data-path="/short-ttl">Short‑TTL</span>
                         </div>
                         <div class="browser-badges" id="browser-badges"></div>
@@ -113,15 +98,11 @@
                 </div>
             </div>
 
-            <!-- Cache Analytics Tab -->
+            <!-- Cache Entries Tab -->
             <div class="tab-content" id="cache-tab">
                 <div class="management-toolbar">
-                    <div class="policy-badge" id="policy-badge">Policy: LRU</div>
+                    <div class="policy-badge">Cache Policy: LRU</div>
                     <button class="btn-outline" id="clear-cache-btn">Clear Cache</button>
-                    <select class="method-select" id="policy-select">
-                        <option value="LRU" selected>LRU</option>
-                        <option value="LFU">LFU</option>
-                    </select>
                 </div>
                 <div class="table-responsive">
                     <table class="data-table" id="cache-table">

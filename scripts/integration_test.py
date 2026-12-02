@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-End-to-End Integration Test Suite (Tests 1-6 + Security + Dashboard APIs)
-Runs against the compiled C++ proxy_server and Python origin-server/server.py.
+End-to-End Integration Test Suite for Simplified HTTP Proxy Server with Caching.
+Tests TCP connectivity, GET parsing, cache MISS/HIT, origin avoidance, TTL expiration,
+LRU eviction, concurrent 8-worker execution, FIFO queue overload (503), malformed input (400),
+origin failure (502), security restriction (403), and dashboard stats.
 """
 
 import http.client
@@ -44,7 +46,7 @@ def raw_http(host: str, port: int, payload: bytes) -> bytes:
         return b"".join(chunks)
 
 
-def http_get_proxy(proxy_host: str, proxy_port: int, path_or_abs_url: str, method: str = "GET"):
+def http_req(proxy_host: str, proxy_port: int, path_or_abs_url: str, method: str = "GET"):
     conn = http.client.HTTPConnection(proxy_host, proxy_port, timeout=5)
     conn.request(method, path_or_abs_url)
     resp = conn.getresponse()
@@ -83,61 +85,49 @@ def run_suite():
     wait_port("127.0.0.1", proxy_port)
 
     try:
-        print("=== Running Integration Tests 1-5 + API + Security ===")
+        print("=== Running Core Integration Tests ===")
 
-        # Dashboard static HTML
-        st, _, body = http_get_proxy("127.0.0.1", proxy_port, "/")
-        assert st == 200 and b"HTTP Proxy Server with Caching" in body, f"Dashboard load failed: {st}"
+        # 1. Dashboard static UI
+        st, _, body = http_req("127.0.0.1", proxy_port, "/")
+        assert st == 200 and b"HTTP Proxy Server with Caching" in body, f"Dashboard failed: {st}"
         print("[PASS] Dashboard UI served on /")
 
-        # Explicit proxy request for Origin /
-        st, hdrs, body = http_get_proxy("127.0.0.1", proxy_port, f"http://127.0.0.1:{origin_port}/")
-        assert st == 200 and b"Origin Server" in body, f"Origin / via proxy failed: {st}"
-        assert hdrs.get("x-proxy-cache") == "MISS", f"Expected MISS for Origin /, got {hdrs.get('x-proxy-cache')}"
-        print("[PASS] Explicit proxy request to Origin / forwarded (not hijacked by dashboard)")
+        # 2. Explicit proxy request to Origin /
+        st, hdrs, body = http_req("127.0.0.1", proxy_port, f"http://127.0.0.1:{origin_port}/")
+        assert st == 200 and b"Origin Server" in body and hdrs.get("x-proxy-cache") == "MISS"
+        print("[PASS] Explicit proxy request to Origin / forwarded (MISS)")
 
-        # Stats before Test 1
-        _, _, stats_raw = http_get_proxy("127.0.0.1", proxy_port, "/api/stats")
+        _, _, stats_raw = http_req("127.0.0.1", proxy_port, "/api/stats")
         origin_before = json.loads(stats_raw)["origin_requests"]
 
-        # Test 1: First request /hello -> MISS
-        st, hdrs, body = http_get_proxy("127.0.0.1", proxy_port, "/hello")
+        # 3. First request /hello -> MISS
+        st, hdrs, body = http_req("127.0.0.1", proxy_port, "/hello")
         assert st == 200 and b"Hello Route (/hello)" in body
-        assert hdrs.get("x-proxy-cache") == "MISS", f"Test 1 expected MISS, got {hdrs.get('x-proxy-cache')}"
-        _, _, stats_raw = http_get_proxy("127.0.0.1", proxy_port, "/api/stats")
+        assert hdrs.get("x-proxy-cache") == "MISS"
+        _, _, stats_raw = http_req("127.0.0.1", proxy_port, "/api/stats")
         origin_after_miss = json.loads(stats_raw)["origin_requests"]
-        assert origin_after_miss == origin_before + 1, "Origin must be contacted once on MISS"
-        print("[PASS] Test 1: First request /hello -> MISS (origin contacted)")
+        assert origin_after_miss == origin_before + 1
+        print("[PASS] First request /hello -> MISS (origin contacted once)")
 
-        # Test 2: Second request /hello -> HIT (same cache key via -x absolute URL too!)
-        st, hdrs, body2 = http_get_proxy("127.0.0.1", proxy_port, f"http://127.0.0.1:{origin_port}/hello")
-        assert st == 200 and body2 == body
-        assert hdrs.get("x-proxy-cache") == "HIT", f"Test 2 expected HIT, got {hdrs.get('x-proxy-cache')}"
-        _, _, stats_raw = http_get_proxy("127.0.0.1", proxy_port, "/api/stats")
-        origin_after_hit = json.loads(stats_raw)["origin_requests"]
-        assert origin_after_hit == origin_after_miss, "Origin must NOT be contacted on HIT"
-        print("[PASS] Test 2: Second request /hello -> HIT (origin not contacted)")
+        # 4. Repeated request /hello -> HIT (no origin contact)
+        st, hdrs, body2 = http_req("127.0.0.1", proxy_port, f"http://127.0.0.1:{origin_port}/hello")
+        assert st == 200 and body2 == body and hdrs.get("x-proxy-cache") == "HIT"
+        _, _, stats_raw = http_req("127.0.0.1", proxy_port, "/api/stats")
+        assert json.loads(stats_raw)["origin_requests"] == origin_after_miss
+        print("[PASS] Repeated request /hello -> HIT (origin NOT contacted)")
 
-        # Mini-browser /proxy?url=... endpoint hits same cache
+        # 5. UI Request Tester /proxy?url=... shares cache HIT
         encoded = urllib.parse.quote(f"http://127.0.0.1:{origin_port}/hello", safe="")
-        st, hdrs, _ = http_get_proxy("127.0.0.1", proxy_port, f"/proxy?url={encoded}")
-        assert st == 200 and hdrs.get("x-proxy-cache") == "HIT", f"Mini-browser proxy expected HIT, got {hdrs.get('x-proxy-cache')}"
-        print("[PASS] Mini-Browser /proxy?url=... shares cache HIT")
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, f"/proxy?url={encoded}")
+        assert st == 200 and hdrs.get("x-proxy-cache") == "HIT"
+        print("[PASS] Dashboard Request Tester /proxy?url=... returns HIT")
 
-        # HEAD request should return immediately with empty body
-        t0 = time.time()
-        st, hdrs, hbody = http_get_proxy("127.0.0.1", proxy_port, "/products", method="HEAD")
-        elapsed = time.time() - t0
-        assert st == 200 and hbody == b"" and elapsed < 2.0, f"HEAD failed: status={st} len={len(hbody)} t={elapsed}"
-        print(f"[PASS] HEAD /products returned cleanly in {elapsed*1000:.2f} ms")
+        # 6. Unsupported methods (POST/CONNECT) return 405 Method Not Allowed
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, "/hello", method="POST")
+        assert st == 405, f"Expected 405 for POST, got {st}"
+        print("[PASS] Unsupported method POST rejected with 405 Method Not Allowed")
 
-        # Test 3: Different resource /about -> MISS
-        st, hdrs, body = http_get_proxy("127.0.0.1", proxy_port, "/about")
-        assert st == 200 and b"About the Project (/about)" in body
-        assert hdrs.get("x-proxy-cache") == "MISS", f"Test 3 expected MISS, got {hdrs.get('x-proxy-cache')}"
-        print("[PASS] Test 3: Different resource /about -> MISS")
-
-        # Test 4: Simultaneous multiple clients
+        # 7. Concurrent client connections across 8 workers
         errors = []
         results = []
         lock = threading.Lock()
@@ -145,67 +135,73 @@ def run_suite():
         def worker(idx):
             try:
                 path = "/products" if idx % 2 == 0 else "/fast"
-                s, h, b = http_get_proxy("127.0.0.1", proxy_port, path)
+                s, h, b = http_req("127.0.0.1", proxy_port, path)
                 with lock:
                     results.append((s, h.get("x-proxy-cache"), len(b)))
             except Exception as e:
                 with lock:
                     errors.append(str(e))
 
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(16)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        assert not errors and len(results) == 12 and all(r[0] == 200 for r in results), f"Concurrent failed: {errors} {results}"
-        print("[PASS] Test 4: 12 simultaneous client requests handled consistently")
+        assert not errors and len(results) == 16 and all(r[0] == 200 for r in results)
+        print("[PASS] 16 simultaneous client GET requests processed cleanly by 8 workers")
 
-        # Test 5: TTL Expiration (/short-ttl has max-age=2)
-        st, hdrs, _ = http_get_proxy("127.0.0.1", proxy_port, "/short-ttl")
+        # 8. Simple TTL expiration (/short-ttl has max-age=2; after expiry -> fresh MISS)
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, "/short-ttl")
         assert st == 200 and hdrs.get("x-proxy-cache") == "MISS"
-        st, hdrs, _ = http_get_proxy("127.0.0.1", proxy_port, "/short-ttl")
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, "/short-ttl")
         assert st == 200 and hdrs.get("x-proxy-cache") == "HIT"
         time.sleep(2.3)
-        st, hdrs, _ = http_get_proxy("127.0.0.1", proxy_port, "/short-ttl")
-        assert st == 200 and hdrs.get("x-proxy-cache") != "HIT", f"Expired entry must not return HIT, got {hdrs.get('x-proxy-cache')}"
-        print(f"[PASS] Test 5: Short-TTL expired after 2.3s -> {hdrs.get('x-proxy-cache')}")
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, "/short-ttl")
+        assert st == 200 and hdrs.get("x-proxy-cache") == "MISS", f"Expired entry must refetch as MISS, got {hdrs.get('x-proxy-cache')}"
+        print("[PASS] Expired entry fetched cleanly from origin as fresh MISS (no revalidation)")
 
-        # Security: reject external open-proxy request
-        st, hdrs, _ = http_get_proxy("127.0.0.1", proxy_port, "http://example.com/")
-        assert st == 403 and hdrs.get("x-proxy-cache") == "BLOCKED", f"Expected 403 BLOCKED, got {st} {hdrs.get('x-proxy-cache')}"
-        print("[PASS] Security: External open-proxy request blocked with 403 Forbidden")
+        # 9. Security: block external open-proxy URL
+        st, hdrs, _ = http_req("127.0.0.1", proxy_port, "http://example.com/")
+        assert st == 403 and hdrs.get("x-proxy-cache") == "BLOCKED"
+        print("[PASS] External open-proxy request blocked with 403 Forbidden")
 
-        # Error handling: malformed request returns 400
+        # 10. Malformed request handling
         bad_resp = raw_http("127.0.0.1", proxy_port, b"BADREQUESTLINE\r\n\r\n")
-        assert b"400 Bad Request" in bad_resp, f"Expected 400 Bad Request, got {bad_resp[:100]}"
+        assert b"400 Bad Request" in bad_resp
         print("[PASS] Malformed HTTP request handled with 400 Bad Request")
 
-        # Verify /api/stats and /api/workers
-        st, _, sraw = http_get_proxy("127.0.0.1", proxy_port, "/api/stats")
+        # 11. Large response handling (/large = 200 KB)
+        st, hdrs, lbody = http_req("127.0.0.1", proxy_port, "/large")
+        assert st == 200 and len(lbody) == 200 * 1024 and hdrs.get("x-proxy-cache") == "MISS"
+        print("[PASS] Large response (200 KB) transferred without truncation")
+
+        # 12. Verify simplified /api/stats fields
+        st, _, sraw = http_req("127.0.0.1", proxy_port, "/api/stats")
         stats = json.loads(sraw)
-        for key in ["total_requests", "cache_hits", "cache_misses", "cache_hit_ratio_percent",
-                    "origin_requests", "cache_memory_bytes", "cache_capacity_entries",
-                    "cache_entries", "cache_evictions", "active_workers", "queue_length",
-                    "avg_response_time_ms", "total_errors"]:
+        for key in ["status", "total_requests", "cache_hits", "cache_misses",
+                    "cache_hit_ratio_percent", "origin_requests", "avg_response_time_ms",
+                    "active_workers", "total_workers", "queue_length", "queue_capacity",
+                    "cache_entries", "cache_memory_mb", "cache_evictions"]:
             assert key in stats, f"Missing stats key: {key}"
-        print(f"[PASS] Monitoring API verified (hits={stats['cache_hits']}, misses={stats['cache_misses']}, ratio={stats['cache_hit_ratio_percent']}%)")
+        assert "lfu_performance" not in stats and "policy" not in stats
+        print(f"[PASS] Simplified Dashboard API verified (hits={stats['cache_hits']}, misses={stats['cache_misses']}, ratio={stats['cache_hit_ratio_percent']}%)")
 
     finally:
         proxy_proc.terminate()
         proxy_proc.wait(timeout=5)
 
-    # Test 6: Cache Capacity & LRU Eviction (small capacity=3 config)
-    print("=== Running Integration Test 6 (LRU Capacity Eviction) ===")
+    # 13. LRU Capacity Eviction + Queue Overload (503) test
+    print("=== Running LRU Eviction & Queue Overload (503) Tests ===")
     with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as tf:
         tf.write(
             "port = 18082\n"
             "bind_address = 0.0.0.0\n"
             "origin_host = 127.0.0.1\n"
             f"origin_port = {origin_port}\n"
-            "worker_threads = 4\n"
-            "max_queue_size = 50\n"
+            "worker_threads = 1\n"
+            "max_queue_size = 1\n"
+            "queue_timeout_ms = 50\n"
             "cache_enabled = true\n"
-            "cache_policy = LRU\n"
             "max_cache_entries = 3\n"
             "max_cache_memory_mb = 8\n"
             "default_ttl_seconds = 60\n"
@@ -215,27 +211,37 @@ def run_suite():
     proxy2 = start_proxy(18082, origin_port, temp_conf)
     wait_port("127.0.0.1", 18082)
     try:
+        # LRU eviction with max_cache_entries=3
         for i in (1, 2, 3):
-            st, h, _ = http_get_proxy("127.0.0.1", 18082, f"/item/{i}")
+            st, h, _ = http_req("127.0.0.1", 18082, f"/item/{i}")
             assert st == 200 and h.get("x-proxy-cache") == "MISS"
-        # Touch /item/1 so /item/2 becomes LRU
-        st, h, _ = http_get_proxy("127.0.0.1", 18082, "/item/1")
+        st, h, _ = http_req("127.0.0.1", 18082, "/item/1")
         assert st == 200 and h.get("x-proxy-cache") == "HIT"
-        # Insert /item/4 -> must evict /item/2
-        st, h, _ = http_get_proxy("127.0.0.1", 18082, "/item/4")
+        st, h, _ = http_req("127.0.0.1", 18082, "/item/4")
         assert st == 200 and h.get("x-proxy-cache") == "MISS"
 
-        _, _, sraw = http_get_proxy("127.0.0.1", 18082, "/api/stats")
-        stats2 = json.loads(sraw)
-        assert stats2["cache_evictions"] >= 1, f"Expected eviction >= 1, got {stats2['cache_evictions']}"
-        assert stats2["cache_entries"] == 3, f"Expected 3 entries, got {stats2['cache_entries']}"
+        _, h1, _ = http_req("127.0.0.1", 18082, "/item/1")
+        _, h2, _ = http_req("127.0.0.1", 18082, "/item/2")
+        assert h1.get("x-proxy-cache") == "HIT" and h2.get("x-proxy-cache") == "MISS"
+        print("[PASS] LRU capacity eviction verified end-to-end")
 
-        # /item/1 must still be HIT; /item/2 must be MISS (evicted)
-        _, h1, _ = http_get_proxy("127.0.0.1", 18082, "/item/1")
-        _, h2, _ = http_get_proxy("127.0.0.1", 18082, "/item/2")
-        assert h1.get("x-proxy-cache") == "HIT", f"Expected /item/1 HIT, got {h1.get('x-proxy-cache')}"
-        assert h2.get("x-proxy-cache") == "MISS", f"Expected /item/2 MISS (evicted), got {h2.get('x-proxy-cache')}"
-        print("[PASS] Test 6: LRU cache capacity eviction verified end-to-end")
+        # Queue overload: 6 concurrent requests to /slow (200ms) with 1 worker + queue=1 + 50ms timeout -> triggers 503
+        statuses = []
+        s_lock = threading.Lock()
+
+        def slow_req(idx):
+            s, _, _ = http_req("127.0.0.1", 18082, f"/slow?n={idx}")
+            with s_lock:
+                statuses.append(s)
+
+        t_list = [threading.Thread(target=slow_req, args=(i,)) for i in range(6)]
+        for t in t_list:
+            t.start()
+        for t in t_list:
+            t.join()
+        assert 503 in statuses, f"Expected at least one 503 under queue overload, got {statuses}"
+        print(f"[PASS] Bounded FIFO queue overload safely returned 503 (statuses={statuses})")
+
     finally:
         proxy2.terminate()
         proxy2.wait(timeout=5)

@@ -9,13 +9,12 @@
 #include <cstring>
 #include <iostream>
 
-HttpResponse OriginClient::forward(const HttpRequest& req, const std::string& extra_headers) {
-    std::string payload = HttpParser::build_forward_request(req, extra_headers);
-    bool expect_no_body = (req.method == "HEAD");
-    return fetch_raw(req.host, req.port, payload, expect_no_body);
+HttpResponse OriginClient::forward(const HttpRequest& req) {
+    std::string payload = HttpParser::build_forward_request(req);
+    return fetch_raw(req.host, req.port, payload);
 }
 
-HttpResponse OriginClient::fetch_raw(const std::string& host, int port, const std::string& request_payload, bool expect_no_body) {
+HttpResponse OriginClient::fetch_raw(const std::string& host, int port, const std::string& request_payload) {
     HttpResponse res;
 
     if (host.empty() || port < 1 || port > 65535) {
@@ -115,7 +114,7 @@ HttpResponse OriginClient::fetch_raw(const std::string& host, int port, const st
     size_t expected_content_len = 0;
     bool content_len_found = false;
     bool headers_parsed = false;
-    bool no_body_response = expect_no_body;
+    bool no_body_response = false;
     size_t header_len = 0;
 
     while ((bytes_read = recv(sock, buffer, sizeof(buffer), 0)) > 0) {
@@ -134,12 +133,11 @@ HttpResponse OriginClient::fetch_raw(const std::string& host, int port, const st
                 headers_parsed = true;
                 header_len = delim + 4;
                 std::string header_block = raw_response.substr(0, header_len);
-                // Check status code for responses that must not carry a body (204, 304, 1xx)
                 size_t first_sp = header_block.find(' ');
                 if (first_sp != std::string::npos) {
                     try {
                         int code = std::stoi(header_block.substr(first_sp + 1));
-                        if (code == 204 || code == 304 || (code >= 100 && code < 200)) {
+                        if (code == 204 || (code >= 100 && code < 200)) {
                             no_body_response = true;
                         }
                     } catch (...) {}

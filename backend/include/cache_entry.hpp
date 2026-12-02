@@ -5,9 +5,10 @@
 #include <unordered_map>
 #include <vector>
 #include <chrono>
+#include <cctype>
 
 struct CacheEntry {
-    std::string key;               // Normalized URL e.g. "http://example.com/foo"
+    std::string key;               // Normalized URL e.g. "http://192.168.1.30:9000/hello"
     std::string method = "GET";
     int status_code = 200;
     std::string status_text = "OK";
@@ -24,18 +25,12 @@ struct CacheEntry {
     int ttl_seconds = 60;
     uint64_t access_count = 1;
 
-    // HTTP Freshness / Revalidation metadata
-    std::string etag;
-    std::string last_modified;
-    bool must_revalidate = false;
-    bool is_public = true;
-
     CacheEntry() = default;
 
     void calculate_memory_size() {
         size_t bytes = key.size() + body.size() + sizeof(CacheEntry);
         for (const auto& kv : raw_headers) {
-            bytes += kv.first.size() + kv.second.size() + 4; // ": \r\n"
+            bytes += kv.first.size() + kv.second.size() + 4;
         }
         memory_bytes = bytes;
     }
@@ -51,7 +46,7 @@ struct CacheEntry {
 
     std::string get_header(const std::string& key_name) const {
         std::string lk = key_name;
-        for (auto& c : lk) c = std::tolower(c);
+        for (auto& c : lk) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         auto it = headers.find(lk);
         if (it != headers.end()) return it->second;
         return "";

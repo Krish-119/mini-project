@@ -1,6 +1,6 @@
 {
   "proxy": "127.0.0.1:18083",
-  "timestamp": "2026-12-01 14:44:27",
+  "timestamp": "2026-12-02 18:46:50",
   "conditions": {
     "requests_per_phase": 100,
     "concurrency": 8
@@ -11,10 +11,10 @@
       "requests": 100,
       "success_200": 100,
       "concurrency": 8,
-      "wall_time_s": 1.054,
-      "avg_latency_ms": 13.81,
-      "p95_latency_ms": 5.021,
-      "throughput_rps": 94.87,
+      "wall_time_s": 1.0708,
+      "avg_latency_ms": 14.225,
+      "p95_latency_ms": 10.082,
+      "throughput_rps": 93.39,
       "cache_hits": 0,
       "cache_misses": 100,
       "hit_ratio_percent": 0.0,
@@ -28,10 +28,10 @@
       "requests": 100,
       "success_200": 100,
       "concurrency": 8,
-      "wall_time_s": 0.0464,
-      "avg_latency_ms": 3.21,
-      "p95_latency_ms": 5.593,
-      "throughput_rps": 2155.13,
+      "wall_time_s": 0.0463,
+      "avg_latency_ms": 3.394,
+      "p95_latency_ms": 6.778,
+      "throughput_rps": 2159.46,
       "cache_hits": 100,
       "cache_misses": 0,
       "hit_ratio_percent": 100.0,
@@ -45,10 +45,10 @@
       "requests": 50,
       "success_200": 50,
       "concurrency": 8,
-      "wall_time_s": 0.0223,
-      "avg_latency_ms": 2.69,
-      "p95_latency_ms": 4.001,
-      "throughput_rps": 2241.39,
+      "wall_time_s": 0.0271,
+      "avg_latency_ms": 3.516,
+      "p95_latency_ms": 6.678,
+      "throughput_rps": 1842.55,
       "cache_hits": 50,
       "cache_misses": 0,
       "hit_ratio_percent": 100.0,
@@ -58,5 +58,5 @@
       }
     }
   ],
-  "slow_endpoint_single_miss_ms": 201.529
+  "slow_endpoint_single_miss_ms": 202.029
 }

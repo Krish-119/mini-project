@@ -2,9 +2,7 @@
 #define CONFIG_HPP
 
 #include <string>
-#include <unordered_map>
 #include <fstream>
-#include <sstream>
 #include <iostream>
 #include <algorithm>
 #include <cstdlib>
@@ -14,11 +12,11 @@ struct ProxyConfig {
     std::string bind_address = "0.0.0.0";
     int backlog = 128;
 
-    // Default Origin Server (for Laptop 3 in 3-laptop setup or direct gateway requests)
+    // Origin Server (Laptop 3 in 3-laptop setup)
     std::string origin_host = "127.0.0.1";
     int origin_port = 9000;
 
-    // Security: restrict open-proxy forwarding to configured origin & local/LAN IPs by default
+    // Security: restrict open-proxy forwarding to configured origin & local/LAN IPs
     bool allow_external_origins = false;
 
     // Concurrency & Traffic Management
@@ -32,19 +30,12 @@ struct ProxyConfig {
     size_t max_request_size_bytes = 2 * 1024 * 1024;    // 2 MB
     size_t max_response_size_bytes = 20 * 1024 * 1024;  // 20 MB
 
-    // Cache Configuration
+    // LRU Cache Configuration
     bool cache_enabled = true;
-    std::string cache_policy = "LRU"; // "LRU" or "LFU"
     size_t max_cache_entries = 1000;
     size_t max_cache_memory_mb = 64;
     int default_ttl_seconds = 60;
     size_t max_cache_object_size_kb = 4096; // 4 MB
-
-    // Distributed Caching
-    bool cluster_enabled = false;
-    std::string node_id = "node-1";
-    std::string peer_address = "127.0.0.1";
-    int peer_port = 8081;
 
     // Static Assets
     std::string static_dir = "../frontend";
@@ -53,14 +44,14 @@ struct ProxyConfig {
         ProxyConfig config;
         std::ifstream file(filepath);
         if (!file.is_open()) {
-            std::cout << "[Config] Notice: Could not open config file " << filepath 
+            std::cout << "[Config] Notice: Could not open config file " << filepath
                       << ". Using default configuration." << std::endl;
+            applyEnvOverrides(config);
             return config;
         }
 
         std::string line;
         while (std::getline(file, line)) {
-            // Trim whitespace
             auto trim = [](std::string& s) {
                 s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](unsigned char ch) {
                     return !std::isspace(ch);
@@ -72,7 +63,6 @@ struct ProxyConfig {
             trim(line);
             if (line.empty() || line[0] == '#') continue;
 
-            // Remove trailing inline comments
             auto comment_pos = line.find('#');
             if (comment_pos != std::string::npos) {
                 line = line.substr(0, comment_pos);
@@ -102,15 +92,10 @@ struct ProxyConfig {
                 else if (key == "max_request_size_bytes") config.max_request_size_bytes = std::stoul(val);
                 else if (key == "max_response_size_bytes") config.max_response_size_bytes = std::stoul(val);
                 else if (key == "cache_enabled") config.cache_enabled = (val == "true" || val == "1");
-                else if (key == "cache_policy") config.cache_policy = val;
                 else if (key == "max_cache_entries") config.max_cache_entries = std::stoul(val);
                 else if (key == "max_cache_memory_mb" || key == "cache_limit_mb") config.max_cache_memory_mb = std::stoul(val);
                 else if (key == "default_ttl_seconds") config.default_ttl_seconds = std::stoi(val);
                 else if (key == "max_cache_object_size_kb") config.max_cache_object_size_kb = std::stoul(val);
-                else if (key == "cluster_enabled") config.cluster_enabled = (val == "true" || val == "1");
-                else if (key == "node_id") config.node_id = val;
-                else if (key == "peer_address") config.peer_address = val;
-                else if (key == "peer_port") config.peer_port = std::stoi(val);
                 else if (key == "static_dir") config.static_dir = val;
             } catch (...) {
                 // Ignore parse errors on individual lines

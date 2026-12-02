@@ -1,162 +1,76 @@
-# HTTP Proxy Server with Caching
+# Architecture — HTTP Proxy Server with Caching
 
-## Overview
+## 1. Four-Subsystem Architecture
 
-This project implements a fully functional **HTTP Proxy Server** with **in‑memory caching**. It supports:
+The C++17 proxy server is organized into four clean, student-friendly subsystems:
 
-* HTTP/1.1 request parsing and forwarding to origin servers.
-* Configurable **LRU** or **LFU** eviction policies with **TTL** handling.
-* Cache **freshness** validation using `Cache‑Control`, `ETag`, and `If‑Modified‑Since`.
-* Multithreaded request processing via a fixed‑size **worker thread pool** and a **bounded request queue** that provides back‑pressure (HTTP 503 when the queue is full).
-* Monitoring **API** (`/api/health`, `/api/stats`, `/api/cache`, `/api/workers`).
-* Interactive **mini‑browser** and a rich **dashboard** (Chart.js) implemented in plain HTML/CSS/JS.
-* Optional **distributed caching** via peer nodes (cluster mode).
-
-The code is written in **C++17** for the backend and vanilla web technologies for the frontend.
+| Subsystem | Role | Files |
+|---|---|---|
+| **E1 — Request Handling** | TCP socket accept, HTTP GET request parsing, validation, response serialization | `proxy_server.cpp`, `http_parser.cpp`, `api_handler.cpp` |
+| **E2 — Cache Management** | O(1) LRU cache (`std::unordered_map` + `std::list`), memory/entry caps, simple TTL expiration | `lru_cache.hpp`, `cache_manager.cpp`, `cache_freshness.hpp`, `cache_entry.hpp` |
+| **E3 — Origin Communication** | IPv4 TCP connection to Origin Server, request forwarding, timeouts, `502`/`504` error handling | `origin_client.cpp` |
+| **E4 — Concurrency & Reliability** | Producer-consumer model with 100-slot bounded FIFO queue, 8 worker threads, mutexes, condition variables, `503` overload protection | `bounded_queue.hpp`, `thread_pool.cpp`, `metrics.cpp` |
 
 ---
 
-## Architecture (docs/architecture.md)
+## 2. Three-Laptop Deployment Architecture
 
-* **ProxyServer** – Core server that accepts client connections, parses requests, decides whether to serve from cache, query a peer, or forward to an origin server.
-* **CacheManager** – Holds the selected `ICachePolicy` implementation (`LruCache` or `LfuCache`). Handles lookup, insert, eviction, revalidation, and statistics.
-* **OriginClient** – Handles low‑level TCP communication with the origin server (including time‑outs and max response size).
-* **PeerClient** – Optional component for querying a remote proxy node's cache.
-* **ThreadPool** – Fixed number of worker threads consuming tasks from a `BoundedQueue`. Queue capacity and timeout are configurable.
-* **MetricsEngine** – Global singleton that records request counts, cache hits/misses, latency, queue statistics, etc., and produces JSON for the monitoring API.
-* **ApiHandler** – Serves the monitoring endpoints and static UI assets.
-* **LoadBalancer** (optional) – Small utility to distribute traffic across multiple proxy instances (see `backend/src/load_balancer.cpp`).
-
----
-
-## Algorithms (docs/algorithms.md)
-
-### LRU (Least Recently Used)
-* Implemented using a **doubly‑linked list** (`std::list`) and a **hash map** (`std::unordered_map`) mapping keys to list iterators.
-* On lookup the element is moved to the front (MRU). Eviction removes the element at the back (LRU).
-
-### LFU (Least Frequently Used)
-* Maintains a **frequency map** (`freq_map_`) that groups keys by access count.
-* Each cache entry stores its frequency and an iterator into the corresponding frequency list.
-* On access the entry's frequency is incremented and moved to the next frequency list. Eviction removes an entry from the smallest frequency list (`min_freq_`).
-
-### TTL & Freshness
-* When inserting a response the TTL is derived from `Cache‑Control:max‑age`, `Expires` header, or a configurable default.
-* `CacheEntry::is_expired()` checks if `now - creation_time >= ttl`.
-* Stale entries trigger a **conditional revalidation** request to the origin using `If‑None‑Match` and `If‑Modified‑Since`.
-
----
-
-## Installation (docs/installation.md)
-
-### Prerequisites
-* **WSL (Ubuntu)** or any Linux environment with `g++` (>= 9) and `make`.
-* **Python 3** (for the mock origin server and optional static file server).
-* **Node.js** (optional, only if you want to run a development HTTP server for the UI).
-
-### Steps
-1. **Clone / create the project** – Already done in `C:\Users\janag\.gemini\antigravity\scratch\HTTP-Proxy-Server-with-Caching`.
-2. **Build the backend**:
-   ```bash
-   cd backend
-   make
-   ```
-   This produces `bin/proxy_server` and `bin/load_balancer`.
-3. **Run the mock origin server** (provides test endpoints):
-   ```bash
-   cd ../scripts
-   python3 mock_origin.py 9000   # default port is 9000
-   ```
-4. **Start the proxy** (listening on 8080 by default):
-   ```bash
-   cd ../backend
-   ./bin/proxy_server -p 8080 -t 8 --policy LRU   # adjust options as needed
-   ```
-5. **Serve the frontend** (simple static server):
-   ```bash
-   cd ../../frontend
-   python3 -m http.server 8080   # or any other port; it proxies to the same host
-   ```
-   Open a browser at `http://localhost:8080` – the UI connects to the proxy’s API on the same host/port.
-
-### Configuration
-Edit `backend/config/proxy.conf` (or supply a custom file with `-c <path>`). The default file contains all tunable parameters (port, worker threads, cache limits, etc.).
-
----
-
-## Testing (docs/testing.md)
-
-All unit and integration tests live in `backend/tests/test_runner.cpp`. To run them:
-```bash
-cd backend
-make test   # builds and executes the test binary
+```text
++---------------------------+     HTTP GET / TCP      +-------------------------------+     Cache MISS (TCP)     +----------------------------+
+|  Laptop 1 — Client        | ----------------------> |  Laptop 2 — Proxy Server      | -----------------------> |  Laptop 3 — Origin Server  |
+|  curl / Web Browser       | <---------------------- |  C++17 on 0.0.0.0:8080        | <----------------------- |  Python on 0.0.0.0:9000    |
+|  Sends requests &         |   X-Proxy-Cache: HIT    |  - Bounded FIFO Queue (100)   |   HTTP Response + TTL    |  Serves HTML, text & JSON  |
+|  views Dashboard UI       |   or X-Proxy-Cache: MISS|  - 8 Worker Threads           |                          |  Logs every origin hit     |
++---------------------------+                         |  - 64 MB / 1000-entry LRU     |                          +----------------------------+
+                                                      +-------------------------------+
 ```
-The test suite verifies:
-* HTTP request/response parsing.
-* Correct LRU/LFU eviction order.
-* Cache‑freshness rules, TTL expiration, and revalidation.
-* Bounded queue back‑pressure (HTTP 503 rejection).
-* Cache manager revalidation and dynamic policy switching.
-* Proper handling of unreachable origin servers (returns 502).
-
-Additionally you can manually exercise the proxy with `curl`:
-```bash
-# First request – cache miss
-curl -i http://localhost:8080/fast
-# Second request – should be a cache hit (check X-Proxy-Cache header)
-curl -i http://localhost:8080/fast
-```
-The dashboard UI shows real‑time statistics confirming hit/miss behaviour.
 
 ---
 
-## Benchmarking (benchmarks/scripts/bench.sh)
+## 3. Sequence Diagram (Cache MISS vs Cache HIT)
 
-A simple benchmark script using **ApacheBench** (`ab`) is provided. It measures throughput and latency for a given endpoint.
-```bash
-#!/usr/bin/env bash
-# Usage: bench.sh <path> <concurrency> <requests>
-PATH=$1
-CONC=$2
-REQ=$3
-
-URL="http://localhost:8080${PATH}"
-
-echo "Benchmarking $URL with $CONC concurrent connections, $REQ total requests..."
-ab -n $REQ -c $CONC $URL
+```text
+Client (Laptop 1)           Proxy (Laptop 2 :8080)              Origin (Laptop 3 :9000)
+       |                              |                                    |
+       |--- GET /hello -------------->|                                    |
+       |                              | [Queue -> Worker -> LRU Lookup]    |
+       |                              | Cache MISS                         |
+       |                              |--- GET /hello -------------------->|
+       |                              |<-- 200 OK (max-age=60) ------------|
+       |                              | [Insert into LRU Cache]            |
+       |<-- 200 OK (X-Proxy-Cache: MISS)                                   |
+       |                              |                                    |
+       |--- GET /hello -------------->|                                    |
+       |                              | [Queue -> Worker -> LRU HIT]       |
+       |<-- 200 OK (X-Proxy-Cache: HIT)   (No Origin TCP Connection!)      |
 ```
-Make it executable:
-```bash
-chmod +x benchmarks/scripts/bench.sh
-```
-Example:
-```bash
-./benchmarks/scripts/bench.sh /fast 25 5000
-```
-The results are saved in `benchmarks/results/` for later analysis.
 
 ---
 
-## Usage Summary
+## 4. Request Flowchart
 
-| Component | Command | Description |
-|-----------|---------|-------------|
-| **Mock Origin** | `python3 scripts/mock_origin.py 9000` | Provides `/fast`, `/slow`, `/revalidate`, etc.
-| **Proxy Server** | `./backend/bin/proxy_server -p 8080` | Main proxy (configurable via `-c`).
-| **Load Balancer** | `./backend/bin/load_balancer -p 8000` | Optional LB distributing to multiple proxy nodes.
-| **Frontend UI** | `python3 -m http.server 8080` (in `frontend/`) | Dashboard and mini‑browser.
-| **Benchmark** | `benchmarks/scripts/bench.sh /fast 25 5000` | Simple performance test.
-
----
-
-## Extending the Project
-* Enable **cluster mode** by setting `cluster_enabled = true` in `proxy.conf` and configuring `peer_address`/`peer_port`.
-* Add new API endpoints under `backend/src/api_handler.cpp`.
-* Replace the simple static file server with a proper production web server if needed.
-* Integrate more sophisticated load‑balancing algorithms.
-
----
-
-## License
-
-MIT License – feel free to modify and redistribute.
+```text
+Accept TCP Socket
+       |
+       v
+Bounded FIFO Queue (capacity = 100, timeout = 2000 ms)
+  |-- Full after timeout --> Send HTTP 503 & Close
+  v
+Worker Thread (pool of 8 threads)
+       |
+       v
+Parse & Validate HTTP GET Request
+  |-- Malformed / Invalid --> Send HTTP 400
+  |-- Non-GET Method      --> Send HTTP 405
+  |-- Disallowed Host     --> Send HTTP 403
+  v
+Lookup Normalized Key in LRU Cache (mutex locked briefly)
+  |-- HIT (Present & Fresh) -----> Promote to MRU -> Unlock -> Send X-Proxy-Cache: HIT
+  |-- MISS (Absent or Expired) --> Unlock -> Connect to Origin over TCP
+                                         |
+                                         v
+                               Receive Origin Response
+                                 |-- Eligible 200 OK --> Lock -> Insert (evict LRU if full) -> Unlock
+                                 v
+                               Send Response to Client (X-Proxy-Cache: MISS or ORIGIN_ERROR)
+```

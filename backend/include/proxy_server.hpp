@@ -5,7 +5,6 @@
 #include "cache_manager.hpp"
 #include "thread_pool.hpp"
 #include "origin_client.hpp"
-#include "peer_client.hpp"
 #include "api_handler.hpp"
 #include "metrics.hpp"
 #include <atomic>
@@ -17,7 +16,6 @@ private:
     std::unique_ptr<CacheManager> cache_mgr_;
     std::unique_ptr<ThreadPool> thread_pool_;
     std::unique_ptr<OriginClient> origin_client_;
-    std::unique_ptr<PeerClient> peer_client_;
     std::unique_ptr<ApiHandler> api_handler_;
 
     int server_sock_ = -1;
@@ -26,7 +24,7 @@ private:
     void handle_client_connection(int client_fd);
     bool is_allowed_origin(const std::string& host, int port) const;
     void send_503_rejection(int client_fd, const std::string& reason);
-    void send_response(int client_fd, const HttpResponse& res, const std::string& cache_status, double latency_ms, bool is_head = false);
+    void send_response(int client_fd, const HttpResponse& res, const std::string& cache_status, double latency_ms);
 
 public:
     explicit ProxyServer(const ProxyConfig& config);

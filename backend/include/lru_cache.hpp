@@ -1,11 +1,19 @@
 #ifndef LRU_CACHE_HPP
 #define LRU_CACHE_HPP
 
-#include "cache_policy.hpp"
+#include "cache_entry.hpp"
 #include <list>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
-class LruCache : public ICachePolicy {
+/**
+ * In-memory O(1) Least Recently Used (LRU) Cache.
+ * - Front of items_ = Most Recently Used (MRU)
+ * - Back  of items_ = Least Recently Used (LRU)
+ * - map_ maps cache key -> iterator into items_ for O(1) lookup and promotion.
+ */
+class LruCache {
 private:
     using Item = std::pair<std::string, CacheEntry>;
     std::list<Item> items_;
@@ -14,21 +22,13 @@ private:
 public:
     LruCache() = default;
 
-    CachePolicyType get_type() const override {
-        return CachePolicyType::LRU;
-    }
-
-    std::string get_type_name() const override {
-        return "LRU";
-    }
-
-    bool lookup(const std::string& key, CacheEntry& out_entry) override {
+    bool lookup(const std::string& key, CacheEntry& out_entry) {
         auto it = map_.find(key);
         if (it == map_.end()) {
             return false;
         }
 
-        // Move to MRU position (front)
+        // Promote accessed entry to MRU front in O(1)
         items_.splice(items_.begin(), items_, it->second);
         it->second->second.last_accessed_time = std::chrono::system_clock::now();
         it->second->second.access_count++;
@@ -36,24 +36,23 @@ public:
         return true;
     }
 
-    void insert(const std::string& key, const CacheEntry& entry) override {
+    void insert(const std::string& key, const CacheEntry& entry) {
         auto it = map_.find(key);
         if (it != map_.end()) {
-            // Already present: update content and move to front
             it->second->second = entry;
             it->second->second.last_accessed_time = std::chrono::system_clock::now();
             it->second->second.access_count++;
             items_.splice(items_.begin(), items_, it->second);
         } else {
-            // New entry: push to front
             items_.push_front({key, entry});
             map_[key] = items_.begin();
         }
     }
 
-    bool evict_one(std::string& evicted_key, size_t& freed_bytes) override {
+    bool evict_one(std::string& evicted_key, size_t& freed_bytes) {
         if (items_.empty()) return false;
 
+        // Evict LRU entry at the back of the list in O(1)
         auto last = --items_.end();
         evicted_key = last->first;
         freed_bytes = last->second.memory_bytes;
@@ -63,7 +62,7 @@ public:
         return true;
     }
 
-    bool remove(const std::string& key, size_t& freed_bytes) override {
+    bool remove(const std::string& key, size_t& freed_bytes) {
         auto it = map_.find(key);
         if (it == map_.end()) return false;
 
@@ -73,16 +72,16 @@ public:
         return true;
     }
 
-    void clear() override {
+    void clear() {
         items_.clear();
         map_.clear();
     }
 
-    size_t entry_count() const override {
+    size_t entry_count() const {
         return map_.size();
     }
 
-    std::vector<CacheEntry> get_all_entries() const override {
+    std::vector<CacheEntry> get_all_entries() const {
         std::vector<CacheEntry> list;
         list.reserve(items_.size());
         for (const auto& item : items_) {

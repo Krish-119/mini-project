@@ -22,7 +22,6 @@ public:
 
     bool handle_api_request(const HttpRequest& req, HttpResponse& out_res);
     bool handle_static_request(const HttpRequest& req, HttpResponse& out_res);
-    bool handle_peer_request(const HttpRequest& req, HttpResponse& out_res);
 };
 
 #endif // API_HANDLER_HPP

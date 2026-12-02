@@ -32,7 +32,6 @@ struct HttpRequest {
     bool is_absolute_uri = false;
     bool is_api_request = false;
     bool is_static_request = false;
-    bool is_peer_request = false;
     bool is_proxy_fetch = false;
     std::string reject_reason;
 

@@ -1,125 +1,208 @@
 # HTTP Proxy Server with Caching
 
-A multithreaded **C++17 HTTP Proxy Server** with an in-memory **LRU/LFU Cache**, **FIFO Bounded Request Queue**, **Real-Time Monitoring Dashboard**, and a **Custom Python Origin Server**, designed for a **three-laptop LAN demonstration**.
+A clean, undergraduate-level **C++17 TCP HTTP Proxy Server** with an **$O(1)$ in-memory LRU Cache**, **8-worker Producer-Consumer Thread Pool**, **100-slot Bounded FIFO Queue**, **Python 3 Origin Server**, and **Simplified Monitoring Dashboard**, designed for a **three-laptop LAN demonstration**.
 
 ---
 
-## 1. Project Abstract
+## 1. Problem Statement
 
-Modern web applications suffer from high latency and redundant origin server load when multiple clients repeatedly fetch the same HTTP resources. **HTTP Proxy Server with Caching** introduces an intermediary C++17 caching proxy between clients and an origin server. Cacheable `GET`/`HEAD` responses are stored in RAM using an $O(1)$ Least Recently Used (**LRU**) policy (with optional **LFU** policy switching), TTL freshness tracking, and conditional revalidation (`If-None-Match` / `If-Modified-Since`). Repeated requests are served directly from memory without contacting the origin server, reducing network traffic and improving throughput.
-
----
-
-## 2. Problem Statement
-
-Without a caching proxy:
-1. Every client request travels all the way to the origin server, even when identical responses are requested repeatedly.
-2. Origin servers experience unnecessary CPU, disk, and network load.
-3. High concurrency can overwhelm unbuffered backends.
-4. Administrators lack visibility into hit ratios, evictions, queue length, and response latency.
+Without a caching proxy server:
+1. Every repeated client HTTP `GET` request travels over the network to the origin server.
+2. The origin server wastes CPU and bandwidth regenerating identical responses.
+3. Network latency increases for clients when fetching the same resource repeatedly.
+4. High client concurrency without a bounded queue can overload the server.
 
 ---
 
-## 3. Objectives
+## 2. Project Objectives
 
-- Accept HTTP requests from multiple simultaneous clients over TCP sockets.
-- Parse and validate HTTP/1.0 and HTTP/1.1 request lines, headers, hosts, and ports.
-- Serve fresh cached responses immediately (**Cache HIT**) without contacting the origin server.
-- Forward **Cache MISS** and expired (**STALE**) requests to the configured origin server.
-- Enforce bounded FIFO queuing and thread-pool execution (`8` worker threads, queue capacity `100`).
-- Maintain cache freshness using `Cache-Control` (`max-age`, `s-maxage`, `no-store`, `private`), `Expires`, `ETag`, and `Last-Modified`.
-- Provide a live web monitoring dashboard and JSON API backed by real proxy metrics.
-- Demonstrate end-to-end Client -> Proxy -> Origin Server communication across three separate laptops.
+- Act as an intermediary TCP proxy between clients and an origin server for plain HTTP `GET` requests.
+- Return fresh cached responses directly from RAM (**Cache HIT**, `X-Proxy-Cache: HIT`) without contacting the origin server.
+- Forward **Cache MISS** and expired requests (`X-Proxy-Cache: MISS`) to the origin server over TCP and store eligible responses.
+- Manage cache memory (`64 MB`) and entry count (`1,000`) using **LRU (Least Recently Used)** eviction.
+- Process multiple simultaneous client requests safely using **8 worker threads** and a **100-slot FIFO queue**.
 
 ---
 
-## 4. Three-Laptop Architecture
+## 3. Requirements
+
+### Functional Requirements
+- Accept incoming TCP client connections on `0.0.0.0:8080`.
+- Parse and validate HTTP `GET` request lines, headers, host, port, and resource path.
+- Compute a normalized cache key (`http://<host>:<port><path>`).
+- Serve fresh cached responses on HIT; fetch from origin on MISS or TTL expiration.
+- Respect `Cache-Control: no-store` and `private` directives (do not cache).
+- Expose basic monitoring statistics and cache entries via JSON API and a lightweight browser dashboard.
+
+### Non-Functional Requirements
+- **Concurrency:** Producer-consumer model with fixed `8` worker threads and `100` queue capacity; HTTP `503` backpressure on queue timeout (`2000 ms`).
+- **Thread Safety:** Mutexes and condition variables protect shared queue and cache state; cache mutex is never held during network I/O.
+- **Fault Tolerance:** Socket timeouts (`10 s`), `400` on malformed requests, `405` on non-GET methods, `403` open-proxy restriction to configured origin/LAN, `502`/`504` when origin is unreachable, and graceful `SIGINT`/`SIGTERM` shutdown.
+- **Offline Operation:** Works on a local LAN/Wi-Fi without internet access.
+
+---
+
+## 4. Four-Subsystem Architecture
+
+| Subsystem | Responsibility | Implementation Files |
+|---|---|---|
+| **E1 — Request Handling** | Socket create/bind/listen/accept, HTTP `GET` parsing, validation, response sending | `backend/src/proxy_server.cpp`, `backend/src/http_parser.cpp`, `backend/src/api_handler.cpp` |
+| **E2 — Cache Management** | O(1) LRU cache (`std::unordered_map` + `std::list`), 64 MB / 1,000 entry limits, 60 s default TTL | `backend/include/lru_cache.hpp`, `backend/src/cache_manager.cpp`, `backend/include/cache_freshness.hpp`, `backend/include/cache_entry.hpp` |
+| **E3 — Origin Communication** | IPv4 TCP connection to Origin Server, HTTP `GET` forwarding, `Content-Length` / chunked response reading, `502`/`504` handling | `backend/src/origin_client.cpp` |
+| **E4 — Concurrency & Reliability** | Producer-consumer `BoundedQueue` (FIFO, cap 100), 8-worker `ThreadPool`, mutexes, condition variables, `503` overload rejection | `backend/include/bounded_queue.hpp`, `backend/src/thread_pool.cpp`, `backend/src/metrics.cpp` |
+
+---
+
+## 5. Three-Laptop Deployment Architecture
 
 ```text
-+--------------------------+        HTTP Request         +-------------------------------+      Cache MISS / Stale      +------------------------------+
-|  Laptop 2: CLIENT        | --------------------------> |  Laptop 1: C++ PROXY SERVER   | -------------------------> |  Laptop 3: ORIGIN SERVER     |
-|  (curl / Web Browser)    | <-------------------------- |  Port: 8080                   | <------------------------- |  Python HTTP Server          |
-|  - Sends /hello, /about  |   HIT (from RAM) or MISS    |  - 8 Worker Threads           |   HTTP Response + Headers  |  Port: 9000                  |
-|  - Opens Dashboard UI    |                             |  - FIFO Bounded Queue (100)   |                            |  - Serves HTML & JSON routes |
-+--------------------------+                             |  - O(1) LRU Cache (64 MB)     |                            |  - Logs every origin hit     |
-                                                         |  - Monitoring UI & /api/stats |                            +------------------------------+
-                                                         +-------------------------------+
++---------------------------+     HTTP GET / TCP      +-------------------------------+     Cache MISS (TCP)     +----------------------------+
+|  Laptop 1 — Client        | ----------------------> |  Laptop 2 — Proxy Server      | -----------------------> |  Laptop 3 — Origin Server  |
+|  Browser or curl          | <---------------------- |  C++17 on 0.0.0.0:8080        | <----------------------- |  Python on 0.0.0.0:9000    |
+|  Sends GET requests &     |   X-Proxy-Cache: HIT    |  - Bounded FIFO Queue (100)   |   HTTP Response + TTL    |  Serves HTML, text & JSON  |
+|  views Dashboard UI       |   or X-Proxy-Cache: MISS|  - 8 Worker Threads           |                          |  Logs every origin request |
++---------------------------+                         |  - 64 MB / 1000-entry LRU     |                          +----------------------------+
+                                                      +-------------------------------+
 ```
 
 ---
 
-## 5. Technologies Used
+## 6. Cache HIT and MISS Workflow
 
-- **Backend Proxy Engine:** C++17, POSIX Sockets (`sys/socket.h`), `pthread`, GNU Make (`g++`)
-- **Custom Origin Server:** Python 3 (`http.server.ThreadingHTTPServer`)
-- **Monitoring Dashboard & Mini-Browser:** HTML5, CSS3, Vanilla JavaScript, Chart.js (optional CDN; metric cards & cache table work offline too)
-- **Testing & Benchmarking:** Custom C++ unit test suite (`test_runner`), Python end-to-end integration tests (`scripts/integration_test.py`), Python benchmark runner (`benchmarks/benchmark.py`)
+### Sequence Diagram
 
----
+```text
+Client (Laptop 1)           Proxy (Laptop 2 :8080)              Origin (Laptop 3 :9000)
+       |                              |                                    |
+       |--- GET /hello -------------->|                                    |
+       |                              | [Queue -> Worker -> LRU Lookup]    |
+       |                              | MISS (not in cache / expired)      |
+       |                              |--- GET /hello -------------------->|
+       |                              |<-- 200 OK (max-age=60) ------------|
+       |                              | [Insert into LRU Cache]            |
+       |<-- 200 OK (X-Proxy-Cache: MISS)                                   |
+       |                              |                                    |
+       |--- GET /hello -------------->|                                    |
+       |                              | [Queue -> Worker -> LRU HIT]       |
+       |<-- 200 OK (X-Proxy-Cache: HIT)   (Origin NOT contacted!)          |
+```
 
-## 6. Core Algorithms & Data Structures
+### Flow Diagram
 
-1. **LRU Cache (`O(1)` Lookup, Insert, Eviction):**
-   - `std::list` (doubly linked list) stores cache entries in recency order (front = MRU, back = LRU).
-   - `std::unordered_map` maps normalized URL keys (`http://host:port/path`) to list iterators.
-   - Evicts from the back when `max_cache_entries` or `max_cache_memory_mb` is exceeded.
-2. **LFU Cache (Optional Runtime Policy):**
-   - Frequency buckets (`freq_map_`) and `min_freq_` pointer for $O(1)$ frequency-based eviction.
-3. **FIFO Request Queue (`BoundedQueue`):**
-   - Thread-safe `std::queue` guarded by `std::mutex` and two `std::condition_variable`s (`cv_not_empty_`, `cv_not_full_`).
-   - Returns HTTP `503 Service Unavailable` when full beyond `queue_timeout_ms`.
-4. **Worker Thread Pool (`ThreadPool`):**
-   - Fixed pool of `8` worker threads pulling tasks in FIFO order.
-5. **TTL Freshness & Conditional Revalidation (`CacheFreshness`):**
-   - Parses `Cache-Control: s-maxage` / `max-age` and `Expires`; falls back to `default_ttl_seconds`.
-   - On expired entries with `ETag` or `Last-Modified`, sends `If-None-Match` / `If-Modified-Since` and handles `304 Not Modified`.
-
----
-
-## 7. Module Descriptions
-
-| Module | Files | Responsibility |
-|--------|-------|----------------|
-| **Proxy Server** | `backend/src/proxy_server.cpp`, `backend/include/proxy_server.hpp` | Socket accept loop, concurrency limits, request routing, origin access control, cache workflow, response headers (`X-Proxy-Cache`, `X-Response-Time-ms`). |
-| **HTTP Parser** | `backend/src/http_parser.cpp`, `backend/include/http_parser.hpp` | Parses HTTP requests/responses, validates versions/methods/ports, normalizes cache keys, decodes chunked bodies, serializes forwarded requests. |
-| **Cache Manager** | `backend/src/cache_manager.cpp`, `backend/include/cache_manager.hpp`, `lru_cache.hpp`, `lfu_cache.hpp`, `cache_freshness.hpp` | Thread-safe cache operations, TTL checking, capacity & memory enforcement, LRU/LFU policy switching. |
-| **Origin Client** | `backend/src/origin_client.cpp`, `backend/include/origin_client.hpp` | IPv4 TCP connection with timeouts, sends HTTP request, handles `Content-Length`, `HEAD`/`304`/`204` zero-body responses, returns `502`/`504` on errors. |
-| **Concurrency** | `backend/src/thread_pool.cpp`, `backend/include/bounded_queue.hpp` | Bounded FIFO queue + 8 worker threads + backpressure metrics. |
-| **Monitoring API** | `backend/src/api_handler.cpp`, `backend/src/metrics.cpp` | `/api/stats`, `/api/cache`, `/api/workers`, `/api/health`, `/api/cache/clear`, `/api/cache/policy`, and static dashboard serving. |
-| **Origin Server** | `origin-server/server.py`, `origin-server/public/template.html` | Serves `/`, `/hello`, `/about`, `/products`, `/fast`, `/slow`, `/short-ttl`, `/revalidate`, `/uncacheable`, `/large` with clear request logging. |
+```text
+Accept TCP Socket -> Push to Bounded FIFO Queue (100)
+                       |-- Full > 2000 ms --> HTTP 503 Service Unavailable
+                       v
+                  Worker Thread (1 of 8) Pops Task
+                       |
+                       v
+                  Parse & Validate HTTP GET
+                       |-- Malformed --> HTTP 400 | Non-GET --> HTTP 405 | External --> HTTP 403
+                       v
+                  LRU Cache Lookup (cache_mutex locked briefly)
+                       |-- Fresh HIT  --> Move to MRU front -> Unlock -> Send X-Proxy-Cache: HIT
+                       |-- MISS/Expired -> Unlock -> TCP Fetch Origin -> Cache if eligible -> Send X-Proxy-Cache: MISS
+```
 
 ---
 
-## 8. Project Directory Structure
+## 7. LRU Algorithm & Synchronization
+
+### LRU Data Structures (`backend/include/lru_cache.hpp`)
+- **`std::list<std::pair<std::string, CacheEntry>>`**: doubly linked list keeping recency order (**front = Most Recently Used**, **back = Least Recently Used**).
+- **`std::unordered_map<std::string, list::iterator>`**: hash map giving **$O(1)$ average lookup**, **$O(1)$ promotion** (`std::list::splice`), and **$O(1)$ eviction** (`pop_back`).
+
+### LRU Pseudocode
+
+```text
+lookup(key):
+    lock(cache_mutex)
+    if key not in map:
+        miss_count += 1
+        unlock(cache_mutex)
+        return MISS
+    node = map[key]
+    if now - node.creation_time >= node.ttl_seconds:
+        erase node from list and map
+        current_memory -= node.memory_bytes
+        miss_count += 1
+        unlock(cache_mutex)
+        return MISS
+    move node to front of list (MRU)
+    hit_count += 1
+    copy = node.entry
+    unlock(cache_mutex)
+    return HIT, copy
+
+insert(key, entry):
+    lock(cache_mutex)
+    if key in map:
+        remove existing node and subtract its memory
+    while entry_count >= 1000 or (current_memory + entry.size > 64 MB):
+        evict back node of list (LRU) and subtract its memory
+    push_front(key, entry) and store iterator in map
+    current_memory += entry.memory_bytes
+    unlock(cache_mutex)
+```
+
+### Thread Pool & Synchronization (`bounded_queue.hpp`, `thread_pool.cpp`)
+- **Producer (Accept Thread)** pushes accepted `client_fd` sockets into `BoundedQueue` (`std::mutex` + `cv_not_full_`).
+- **Consumers (`8` Worker Threads)** wait on `cv_not_empty_`, pop one connection at a time, process it end-to-end, and loop back.
+- **No Deadlocks:** `cache_mutex` is locked only for fast in-memory hash/list operations and is always released before reading/writing network sockets.
+
+---
+
+## 8. Default Configuration (`backend/config/proxy.conf`)
+
+| Parameter | Default Value |
+|---|---|
+| Proxy Port | `8080` |
+| Origin Port | `9000` |
+| Worker Threads | `8` |
+| Pending Queue Capacity | `100` |
+| Cache Policy | `LRU` only |
+| Cache Memory Limit | `64 MB` |
+| Maximum Cache Entries | `1000` |
+| Default TTL | `60 seconds` |
+| Max Concurrent Connections | `250` |
+| Queue Timeout | `2000 ms` |
+| Socket Timeout | `10 seconds` |
+| Protocol / Primary Method | Plain HTTP over TCP / `GET` |
+
+---
+
+## 9. Source-Code Folder Structure
 
 ```text
 minor-project/
 ├── backend/
-│   ├── config/proxy.conf        # Proxy, origin, thread pool, and cache configuration
-│   ├── include/                 # C++17 headers
-│   ├── src/                     # C++17 implementation files
-│   ├── tests/test_runner.cpp    # Unit & concurrency test suite (8 suites)
-│   └── Makefile
+│   ├── Makefile                    # Builds proxy_server and test_runner
+│   ├── config/proxy.conf           # Runtime configuration
+│   ├── docs/quick_start.md         # Quick-start commands
+│   ├── include/                    # C++17 headers (config, http_parser, lru_cache, cache_manager, cache_freshness, cache_entry, bounded_queue, thread_pool, origin_client, api_handler, metrics, proxy_server)
+│   ├── src/                        # C++17 implementations
+│   └── tests/test_runner.cpp       # 6 unit/concurrency test suites
 ├── origin-server/
-│   ├── server.py                # Custom Python HTTP origin server (port 9000)
-│   └── public/template.html     # Origin HTML template
+│   ├── server.py                   # Python HTTP Origin Server (0.0.0.0:9000)
+│   └── public/template.html        # HTML page template
 ├── frontend/
-│   ├── index.html               # Monitoring dashboard & Mini-Browser UI
+│   ├── index.html                  # Simplified Monitoring Dashboard & Request Tester
 │   ├── css/styles.css
 │   └── js/app.js
 ├── benchmarks/
-│   ├── benchmark.py             # Python MISS vs HIT benchmark tool
-│   └── results/                 # Generated JSON & Markdown benchmark reports
+│   ├── benchmark.py                # HIT vs MISS performance benchmark script
+│   └── results/latest_benchmark.*  # Measured benchmark output
 ├── scripts/
-│   ├── integration_test.py      # End-to-end automated verification (Tests 1-6)
-│   └── mock_origin.py           # Legacy mock origin script
+│   └── integration_test.py         # End-to-end automated verification script
 ├── docs/
+│   ├── architecture.md
+│   └── algorithms.md
 └── README.md
 ```
 
 ---
 
-## 9. Build Instructions (WSL / Linux)
+## 10. Compilation Instructions (Ubuntu / WSL)
 
 ```bash
 cd /mnt/c/Users/janag/Documents/LAB_4/minor-project/backend
@@ -127,147 +210,103 @@ make clean
 make
 ```
 
-This builds `backend/bin/proxy_server` and `backend/bin/load_balancer`.
+This produces `backend/bin/proxy_server`.
 
 ---
 
-## 10. Configuration
+## 11. Step-by-Step Three-Laptop Setup
 
-Edit `backend/config/proxy.conf` (or pass environment variables / CLI arguments):
+Connect all three laptops to the **same Wi-Fi or hotspot**. Find IPv4 addresses with `ipconfig` (Windows) or `hostname -I` (Linux).
 
-```ini
-port = 8080
-bind_address = 0.0.0.0
-origin_host = <LAPTOP3_IP>
-origin_port = 9000
-allow_external_origins = false
-worker_threads = 8
-max_queue_size = 100
-max_cache_entries = 1000
-max_cache_memory_mb = 64
-default_ttl_seconds = 60
-```
-
-Environment variables (`ORIGIN_HOST`, `ORIGIN_PORT`, `PROXY_PORT`, `WORKER_THREADS`, `CACHE_LIMIT_MB`) and CLI flags (`-p`, `--origin-host`, `--origin-port`, `-t`, `--policy`) override `proxy.conf`.
-
----
-
-## 11. Three-Laptop Execution Instructions
-
-All three laptops must be connected to the same Wi-Fi / LAN subnet. Find IPv4 addresses using `ipconfig` (Windows) or `hostname -I` (Linux).
-
-### Step 1: Laptop 3 – Origin Server (`0.0.0.0:9000`)
-
+### 1. Laptop 3 — Origin Server (`0.0.0.0:9000`)
 ```bash
 cd origin-server
 python3 server.py 9000
 ```
-*(On Windows PowerShell: `python origin-server\server.py 9000`)*
+*(On Windows PowerShell: `python origin-server\server.py 9000`. If Windows Firewall blocks port `9000`, allow it in Administrator PowerShell: `New-NetFirewallRule -DisplayName "Origin 9000" -Direction Inbound -Protocol TCP -LocalPort 9000 -Action Allow`.)*
 
-### Step 2: Laptop 1 – C++ Proxy Server (`0.0.0.0:8080`)
-
-Inside WSL Ubuntu:
+### 2. Laptop 2 — C++ Proxy Server (`0.0.0.0:8080`, WSL/Ubuntu)
 ```bash
 cd /mnt/c/Users/janag/Documents/LAB_4/minor-project/backend
 ./bin/proxy_server -p 8080 --origin-host <LAPTOP3_IP> --origin-port 9000
 ```
-
-> **Windows Firewall & WSL2 Port Forwarding Note:**  
-> Because `proxy_server` runs inside WSL2 on Windows, external laptops reach Laptop 1's Windows Wi-Fi IP (`<LAPTOP1_IP>`), which must forward port `8080` to the WSL IP (found via `wsl hostname -I`) and allow inbound TCP port `8080` in Windows Defender Firewall (and port `9000` on Laptop 3).  
-> On Laptop 1 (Administrator PowerShell):
-> ```powershell
-> $wslIp = (wsl hostname -I).Trim().Split(" ")[0]
-> netsh interface portproxy delete v4tov4 listenport=8080 listenaddress=0.0.0.0
-> netsh interface portproxy add v4tov4 listenport=8080 listenaddress=0.0.0.0 connectport=8080 connectaddress=$wslIp
-> New-NetFirewallRule -DisplayName "Proxy Server 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
-> ```
-> On Laptop 3 (Administrator PowerShell):
-> ```powershell
-> New-NetFirewallRule -DisplayName "Origin Server 9000" -Direction Inbound -Protocol TCP -LocalPort 9000 -Action Allow
-> ```
-
-### Step 3: Laptop 2 – Client Requests & Dashboard
-
-**Option A – Direct Gateway Requests (Browser or `curl`):**
-```bash
-# 1st request -> Cache MISS (Laptop 3 logs the request)
-curl -i http://<LAPTOP1_IP>:8080/hello
-
-# 2nd request -> Cache HIT (Laptop 3 receives NO new request)
-curl -i http://<LAPTOP1_IP>:8080/hello
-
-# Different resource -> Cache MISS
-curl -i http://<LAPTOP1_IP>:8080/about
+*(If Laptop 2 uses Windows + WSL2, forward Windows port `8080` to the WSL IP and allow port `8080` in Administrator PowerShell:)*
+```powershell
+$wslIp = (wsl hostname -I).Trim().Split(" ")[0]
+netsh interface portproxy delete v4tov4 listenport=8080 listenaddress=0.0.0.0
+netsh interface portproxy add v4tov4 listenport=8080 listenaddress=0.0.0.0 connectport=8080 connectaddress=$wslIp
+New-NetFirewallRule -DisplayName "Proxy 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
 ```
 
-**Option B – Standard HTTP Proxy Mode (`-x`):**
+### 3. Laptop 1 — Client Requests & Dashboard
 ```bash
-curl -i -x http://<LAPTOP1_IP>:8080 http://<LAPTOP3_IP>:9000/
-curl -i -x http://<LAPTOP1_IP>:8080 http://<LAPTOP3_IP>:9000/hello
-```
+# 1st request -> X-Proxy-Cache: MISS (Laptop 3 logs the request)
+curl -i http://<LAPTOP2_IP>:8080/hello
 
-**Option C – Monitoring Dashboard & Mini-Browser:**
-Open `http://<LAPTOP1_IP>:8080/` in Chrome/Edge on Laptop 1 or Laptop 2 to view live cache hits, misses, hit ratio, origin requests, memory used, capacity, entries, evictions, active workers, queue length, average response time, and errors.
+# 2nd request -> X-Proxy-Cache: HIT (Laptop 3 logs NOTHING new)
+curl -i http://<LAPTOP2_IP>:8080/hello
+
+# Different resources
+curl -i http://<LAPTOP2_IP>:8080/about
+curl -i http://<LAPTOP2_IP>:8080/products
+curl -i -x http://<LAPTOP2_IP>:8080 http://<LAPTOP3_IP>:9000/
+```
+Open `http://<LAPTOP2_IP>:8080/` in any browser on Laptop 1 or Laptop 2 to see the live **Dashboard**, **Request Tester**, and **Cache Entries** table.
 
 ---
 
-## 12. Testing Instructions
+## 12. Testing & Benchmark Instructions
 
-### C++ Unit & Concurrency Tests (8 Suites)
+### Unit Tests (6 Suites)
 ```bash
 cd /mnt/c/Users/janag/Documents/LAB_4/minor-project/backend
 make test
 ```
 
-### End-to-End Integration Tests (Tests 1–6 + Security + APIs)
+### End-to-End Integration Tests
 ```bash
 cd /mnt/c/Users/janag/Documents/LAB_4/minor-project
 python3 scripts/integration_test.py
 ```
 
----
-
-## 13. Performance Evaluation
-
-Run the benchmark script against a running proxy + origin (or self-contained via `--spawn-local`):
-
+### Performance Benchmark
 ```bash
-python3 benchmarks/benchmark.py --proxy-host <LAPTOP1_IP> --proxy-port 8080 --requests 100 --concurrency 8
+python3 benchmarks/benchmark.py --spawn-local --requests 100 --concurrency 8
+# Or against Laptop 2 across LAN:
+python3 benchmarks/benchmark.py --proxy-host <LAPTOP2_IP> --proxy-port 8080 --requests 100 --concurrency 8
 ```
 
-### Measured Local Benchmark Results (`100 requests`, `8 concurrent client threads`)
+### Actual Measured Benchmark Results (WSL Loopback, 100 Requests, 8 Concurrent Client Threads)
 
 | Phase | Requests | Avg Latency (ms) | P95 Latency (ms) | Throughput (req/s) | Cache Hits | Cache Misses | Hit Ratio (%) | Origin Requests |
 |-------|----------|------------------|------------------|--------------------|------------|--------------|---------------|-----------------|
-| Cold Cache (MISS) | 100 | 13.81 | 5.021 | 94.87 | 0 | 100 | 0.0 | 100 |
-| Warm Cache (HIT - `/hello`) | 100 | 3.21 | 5.593 | 2155.13 | 100 | 0 | 100.0 | 0 |
-| Warm Cache (HIT - `/slow` 200ms origin) | 50 | 2.69 | 4.001 | 2241.39 | 50 | 0 | 100.0 | 0 |
+| Cold Cache (MISS) | 100 | 14.225 | 10.082 | 93.39 | 0 | 100 | 0.0 | 100 |
+| Warm Cache (HIT - `/hello`) | 100 | 3.394 | 6.778 | 2159.46 | 100 | 0 | 100.0 | 0 |
+| Warm Cache (HIT - `/slow` 200ms origin) | 50 | 3.516 | 6.678 | 1842.55 | 50 | 0 | 100.0 | 0 |
 
-- Single `/slow` (200 ms simulated origin delay) MISS latency: **`201.529 ms`**
-- Warm `/slow` average HIT latency: **`2.69 ms`** (`0` origin requests)
-- **Test Condition & Limitations:** Measured over loopback in WSL2; real three-laptop Wi-Fi latency will be higher for MISSes, making the Cache HIT speedup even more pronounced.
-
----
-
-## 14. Security & Error Handling
-
-- **Open-Proxy Restriction:** By default (`allow_external_origins = false`), the proxy refuses forwarding to external internet hosts with `403 Forbidden`, permitting only the configured origin and local/LAN IP ranges (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
-- **Timeouts & Size Caps:** `socket_timeout_seconds = 10`, `max_request_size_bytes = 2 MB`, `max_response_size_bytes = 20 MB`, `max_concurrent_connections = 250`.
-- **Backpressure:** Full queue beyond `queue_timeout_ms` returns `503 Service Unavailable`.
-- **Graceful Shutdown:** Handles `SIGINT`/`SIGTERM`, ignores `SIGPIPE`, stops accepting new connections, and joins all worker threads cleanly.
+- Single `/slow` (200 ms origin delay) MISS latency: **`202.029 ms`**
+- Warm `/slow` average HIT latency: **`3.516 ms`** (`0` origin requests)
 
 ---
 
-## 15. Limitations & Future Enhancements
+## 13. Limitations
 
-- **Limitations:** Plain HTTP only (`CONNECT` / HTTPS tunneling returns `501 Not Implemented`); one HTTP request per TCP connection (`Connection: close`); cache is stored in RAM (non-persistent across proxy restarts); `Vary` header caching is not implemented.
-- **Future Enhancements:** Persistent disk-backed cache, HTTP keep-alive connection pooling to origin, `Vary` header support, and HTTPS/TLS termination.
+- Supports plain **HTTP `GET`** over TCP only (`POST`, `PUT`, `DELETE` return `405`; HTTPS/`CONNECT` is not supported).
+- Uses `Connection: close` per request (one HTTP transaction per TCP connection).
+- Cache is stored purely in RAM (non-persistent across proxy restarts).
+- Simple TTL freshness only (expired items trigger a fresh origin fetch; no conditional revalidation).
 
 ---
 
-## 16. Team Responsibilities (Suggested Split)
+## 14. Viva Questions & Answers
 
-- **Member 1:** Core C++ Networking, Socket Server, HTTP Parser, Origin Forwarding (`proxy_server.cpp`, `http_parser.cpp`, `origin_client.cpp`).
-- **Member 2:** Caching Engine, LRU/LFU Policies, TTL & ETag Revalidation (`cache_manager.cpp`, `lru_cache.hpp`, `cache_freshness.hpp`).
-- **Member 3:** Thread Pool, Bounded FIFO Queue, Metrics Engine & Monitoring Dashboard (`thread_pool.cpp`, `bounded_queue.hpp`, `frontend/`).
-- **Member 4:** Custom Python Origin Server, Integration Tests, Benchmarks & Three-Laptop Deployment (`origin-server/`, `benchmarks/`, `scripts/`).
+1. **Why use a hash map + doubly linked list for LRU?**  
+   A hash map alone gives $O(1)$ lookup but cannot track recency order; a linked list alone tracks recency but takes $O(n)$ to search. Combining both gives $O(1)$ lookup, promotion to front, and tail eviction.
+2. **Why use a fixed pool of 8 worker threads with a bounded FIFO queue instead of spawning one thread per client?**  
+   Creating unbounded threads wastes OS memory and causes context-switching thrashing under high load. A bounded FIFO queue (`100`) with `8` workers bounds memory/CPU usage and returns `503 Service Unavailable` gracefully under overload.
+3. **Why must the cache mutex NOT be held during origin network calls?**  
+   Origin TCP I/O can take milliseconds to seconds. Holding `cache_mutex` during network I/O would block all other 7 worker threads from serving fast Cache HITs.
+4. **How does the proxy avoid serving stale/expired data?**  
+   Each `CacheEntry` stores `creation_time` and `ttl_seconds` (from `Cache-Control: max-age`, `Expires`, or default `60 s`). On lookup, if `age >= ttl_seconds`, the entry is removed and treated as a `MISS`, fetching fresh data from the origin.
+5. **Why does Laptop 3 show no log entry on a Cache HIT?**  
+   Because Laptop 2 serves the response directly from RAM without opening a TCP connection to Laptop 3.

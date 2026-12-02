@@ -1,44 +1,73 @@
-# Algorithms
+# Algorithms & Synchronization — HTTP Proxy Server with Caching
 
-## LRU (Least Recently Used)
+## 1. LRU (Least Recently Used) Cache Replacement
 
-The **LRU** policy is implemented with two data structures:
-* `std::list<Item>` – a doubly‑linked list where the **front** holds the most‑recently used entry and the **back** holds the least‑recently used entry.
-* `std::unordered_map<std::string, std::list<Item>::iterator>` – maps a cache key to its iterator inside the list for **O(1)** lookup.
+### Data Structures (`backend/include/lru_cache.hpp`)
+- `std::list<std::pair<std::string, CacheEntry>> items_` — doubly linked list storing cached items in recency order:
+  - **Front (`items_.begin()`):** Most Recently Used (MRU)
+  - **Back (`--items_.end()`):** Least Recently Used (LRU)
+- `std::unordered_map<std::string, std::list<Item>::iterator> map_` — hash map from normalized URL key (e.g., `http://192.168.1.30:9000/hello`) to its node iterator in `items_`.
 
-**Operations**
-* **Lookup** – Find the iterator via the hash map, move the entry to the front using `list::splice`, update its `last_accessed_time` and `access_count`.
-* **Insert** – If the key already exists, replace the value and move it to the front; otherwise push a new node to the front and store the iterator in the map.
-* **Eviction** – Remove the node at the back of the list, erase its key from the map, and free the associated memory.
+### Complexity
+- **Lookup:** $O(1)$ average time (`map_.find` + `items_.splice`).
+- **Insertion:** $O(1)$ average time (`items_.push_front` + `map_[key]`).
+- **Eviction:** $O(1)$ time (`items_.pop_back` + `map_.erase`).
 
-The algorithm guarantees **O(1)** for all core operations, making it suitable for high‑throughput caching.
+### Pseudocode
+
+```text
+FUNCTION cache_lookup(key):
+    LOCK(cache_mutex)
+    IF key NOT IN map:
+        miss_count++
+        UNLOCK(cache_mutex)
+        RETURN MISS
+
+    node = map[key]
+    IF current_time - node.creation_time >= node.ttl_seconds:
+        REMOVE node from list and map
+        subtract node.memory_bytes from total_memory
+        miss_count++
+        UNLOCK(cache_mutex)
+        RETURN MISS
+
+    MOVE node to front of list (MRU)
+    hit_count++
+    copy = node.entry
+    UNLOCK(cache_mutex)
+    RETURN HIT, copy
+
+FUNCTION cache_insert(key, entry):
+    LOCK(cache_mutex)
+    IF key IN map:
+        REMOVE old node and subtract its memory_bytes
+
+    WHILE entry_count >= max_entries OR (total_memory + entry.size > max_memory_bytes):
+        victim = back of list (LRU)
+        REMOVE victim from list and map
+        subtract victim.memory_bytes from total_memory
+        eviction_count++
+
+    PUSH (key, entry) to front of list (MRU)
+    map[key] = front iterator
+    ADD entry.memory_bytes to total_memory
+    UNLOCK(cache_mutex)
+```
 
 ---
 
-## LFU (Least Frequently Used)
+## 2. Freshness & TTL Handling (`backend/include/cache_freshness.hpp`)
 
-The **LFU** policy tracks usage frequency using the following structures:
-* `key_map_` – maps a cache key to a `LfuNode` which stores the entry, its current `freq` count and an iterator (`freq_iter`) into the frequency list.
-* `freq_map_` – maps a frequency value to a `std::list<std::string>` containing all keys that have that exact frequency. The **head** of the list holds the most‑recently accessed key for that frequency.
-* `min_freq_` – the smallest frequency currently present in the cache; eviction always starts from this bucket.
-
-**Operations**
-* **Lookup** – Retrieve the node, call `touch()` which increments the frequency, moves the key to the next frequency bucket, and updates timestamps.
-* **Insert** – Insert a new node with frequency `1` in `freq_map_[1]` and possibly reset `min_freq_` to `1`.
-* **Eviction** – Locate the list at `min_freq_`, take the **least recently used** key from the back of that list, remove it from both maps, and update `min_freq_` if the bucket becomes empty.
-
-LFU provides **true frequency‑based eviction**, which can be more effective for workloads where some items are accessed repeatedly.
+- **Cacheability:** Only `GET` requests without `Cache-Control: no-store` and `200 OK` / `301` origin responses without `Cache-Control: no-store` or `private` are cached.
+- **TTL Calculation:** Reads `Cache-Control: max-age=<N>` (or `s-maxage`), otherwise `Expires`, otherwise falls back to `default_ttl_seconds = 60`.
+- **Expiration:** When an entry's age reaches `ttl_seconds`, it is treated as a **MISS**, evicted, and fetched fresh from the Origin Server over TCP.
 
 ---
 
-## TTL & Freshness Handling
+## 3. Producer-Consumer Thread Pool & FIFO Queue (`bounded_queue.hpp`, `thread_pool.cpp`)
 
-* **TTL Determination** – The `CacheFreshness::calculate_ttl` function reads `Cache‑Control:max‑age` (or `s‑maxage`) first. If missing, it parses the `Expires` header. If both are absent, it falls back to the proxy's `default_ttl_seconds`.
-* **Expiration Check** – `CacheEntry::is_expired` compares the current time with `creation_time + ttl_seconds`.
-* **Conditional Revalidation** – When a stale entry is encountered, the proxy sends `If‑None‑Match` (ETag) and/or `If‑Modified‑Since` (Last‑Modified) headers to the origin. If the origin replies `304 Not Modified`, the cached entry's timestamps are refreshed without downloading the body again.
-
----
-
-## Back‑pressure Queue
-
-The `BoundedQueue<T>` implements a thread‑safe FIFO with a configurable capacity. `try_push` respects a timeout; if the queue is full and the timeout expires, the push fails and the metrics engine records a rejected request. The proxy converts this situation into an HTTP **503 Service Unavailable** response with a `Retry-After` header.
+- **Producer (Main Thread):** Accepts TCP sockets and pushes tasks into `BoundedQueue` (`capacity = 100`). If the queue stays full longer than `queue_timeout_ms` (`2000 ms`), `try_push` returns `false` and the proxy responds with **HTTP 503 Service Unavailable**.
+- **Consumers (8 Worker Threads):** Each worker blocks on `cv_not_empty_` inside `BoundedQueue::pop()` until a task is available, handles one client connection completely, updates metrics, and returns to wait for the next queued task.
+- **Synchronization Safety:**
+  - `queue_mutex_` + `cv_not_empty_` / `cv_not_full_` protect queue operations.
+  - `cache_mutex_` in `CacheManager` protects only in-memory LRU map/list updates and is **never held** while waiting on client or origin TCP sockets (preventing head-of-line blocking and deadlocks).

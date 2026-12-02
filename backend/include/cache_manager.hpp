@@ -2,25 +2,21 @@
 #define CACHE_MANAGER_HPP
 
 #include "cache_entry.hpp"
-#include "cache_policy.hpp"
 #include "lru_cache.hpp"
-#include "lfu_cache.hpp"
 #include "config.hpp"
 #include "metrics.hpp"
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 enum class CacheLookupResult {
     HIT,
-    MISS,
-    STALE
+    MISS
 };
 
 class CacheManager {
 private:
-    std::unique_ptr<ICachePolicy> policy_;
+    std::unique_ptr<LruCache> lru_;
     std::mutex mutex_;
 
     size_t max_entries_;
@@ -40,12 +36,8 @@ public:
 
     CacheLookupResult lookup(const std::string& key, CacheEntry& out_entry);
     bool insert(const std::string& key, CacheEntry& entry);
-    bool update_revalidated(const std::string& key, int new_ttl);
     bool remove(const std::string& key);
     void clear();
-
-    bool switch_policy(const std::string& policy_name);
-    std::string get_current_policy_name() const;
 
     size_t get_entry_count();
     size_t get_memory_bytes();

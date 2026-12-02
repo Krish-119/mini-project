@@ -1,16 +1,15 @@
 /* frontend/js/app.js */
 
 (() => {
-    const API_BASE = window.location.origin; // Works from localhost AND from remote laptops (e.g. http://<LAPTOP1_IP>:8080)
+    const API_BASE = window.location.origin;
     const refreshBtn = document.getElementById('refresh-btn');
     const themeToggle = document.getElementById('theme-toggle');
     const pageTitle = document.getElementById('page-title');
     const navItems = document.querySelectorAll('.nav-item');
     const tabContents = document.querySelectorAll('.tab-content');
-    const nodeIdSpan = document.getElementById('node-id');
+    const proxyStatusSpan = document.getElementById('proxy-status');
 
-    // Mini-browser elements
-    const methodSelect = document.getElementById('method-select');
+    // Request Tester elements
     const urlInput = document.getElementById('url-input');
     const goBtn = document.getElementById('go-btn');
     const previewFrame = document.getElementById('preview-frame');
@@ -22,20 +21,12 @@
     const rawDiv = document.getElementById('raw-view');
     const headersDiv = document.getElementById('headers-view');
 
-    // Cache analytics elements
+    // Cache Table & Ratio elements
     const cacheTableBody = document.querySelector('#cache-table tbody');
     const clearCacheBtn = document.getElementById('clear-cache-btn');
-    const policySelect = document.getElementById('policy-select');
-    const policyBadge = document.getElementById('policy-badge');
-
-    // Metric cards container
     const metricsGrid = document.getElementById('metrics-grid');
-
-    // Chart objects (instantiated only if Chart.js loaded)
-    let hitMissChart = null;
-    let responseTimeChart = null;
-    let throughputChart = null;
-    let memoryChart = null;
+    const hitRatioBar = document.getElementById('hit-ratio-bar');
+    const hitRatioSummary = document.getElementById('hit-ratio-summary');
 
     let originBaseUrl = 'http://127.0.0.1:9000';
 
@@ -66,22 +57,25 @@
         const memMb = typeof data.cache_memory_mb === 'number'
             ? data.cache_memory_mb.toFixed(3)
             : ((data.cache_memory_bytes || 0) / (1024 * 1024)).toFixed(3);
+        const totalWorkers = data.total_workers ?? 8;
+        const activeWorkers = data.active_workers ?? 0;
+        const hitPct = (data.cache_hit_ratio_percent ?? 0).toFixed(2);
 
         const cards = [
+            { label: 'Proxy Status', value: (data.status || 'healthy').toUpperCase(), type: 'success' },
             { label: 'Total Requests', value: data.total_requests ?? 0, type: 'info' },
-            { label: 'Cache Hits', value: data.cache_hits ?? 0, type: 'success' },
-            { label: 'Cache Misses', value: data.cache_misses ?? 0, type: 'warning' },
-            { label: 'Cache Hit Ratio', value: (data.cache_hit_ratio_percent ?? 0).toFixed(2) + '%', type: 'purple' },
+            { label: 'Cache HITs', value: data.cache_hits ?? 0, type: 'success' },
+            { label: 'Cache MISSes', value: data.cache_misses ?? 0, type: 'warning' },
+            { label: 'Cache HIT %', value: `${hitPct}%`, type: 'purple' },
             { label: 'Origin Requests', value: data.origin_requests ?? 0, type: 'info' },
-            { label: 'Cache Memory Used', value: `${memMb} MB`, type: 'info' },
-            { label: 'Cache Capacity', value: `${capEntries} / ${capMb} MB`, type: 'info' },
-            { label: 'Cache Entries', value: data.cache_entries ?? 0, type: 'success' },
-            { label: 'Evictions', value: data.cache_evictions ?? 0, type: 'warning' },
-            { label: 'Active Workers', value: data.active_workers ?? 0, type: 'info' },
-            { label: 'Queue Length', value: `${data.queue_length ?? 0} / ${data.queue_capacity ?? 100}`, type: 'info' },
-            { label: 'Avg Response Time', value: (data.avg_response_time_ms ?? 0).toFixed(2) + ' ms', type: 'info' },
-            { label: 'Error Count', value: data.total_errors ?? 0, type: (data.total_errors > 0 ? 'warning' : 'info') },
+            { label: 'Avg Response Time', value: `${(data.avg_response_time_ms ?? 0).toFixed(2)} ms`, type: 'info' },
+            { label: 'Active Workers', value: `${activeWorkers} / ${totalWorkers}`, type: 'info' },
+            { label: 'Pending Queue', value: `${data.queue_length ?? 0} / ${data.queue_capacity ?? 100}`, type: 'info' },
+            { label: 'Cache Entries', value: `${data.cache_entries ?? 0} / ${capEntries}`, type: 'success' },
+            { label: 'Cache Memory Used', value: `${memMb} / ${capMb} MB`, type: 'info' },
+            { label: 'LRU Evictions', value: data.cache_evictions ?? 0, type: 'warning' }
         ];
+
         cards.forEach(c => {
             const el = document.createElement('div');
             el.className = `metric-card ${c.type}`;
@@ -91,75 +85,10 @@
             `;
             metricsGrid.appendChild(el);
         });
-    }
 
-    function initCharts() {
-        if (typeof Chart === 'undefined') {
-            console.warn('Chart.js unavailable (offline mode); metric cards and analytics remain active.');
-            return;
-        }
-        try {
-            const hitMissCtx = document.getElementById('hitMissChart').getContext('2d');
-            const responseTimeCtx = document.getElementById('responseTimeChart').getContext('2d');
-            const throughputCtx = document.getElementById('throughputChart').getContext('2d');
-            const memoryCtx = document.getElementById('memoryChart').getContext('2d');
-
-            hitMissChart = new Chart(hitMissCtx, {
-                type: 'doughnut',
-                data: { labels: ['Hit', 'Miss'], datasets: [{ data: [0, 0], backgroundColor: ['#10b981', '#f59e0b'] }] },
-                options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
-            });
-            responseTimeChart = new Chart(responseTimeCtx, {
-                type: 'line',
-                data: { labels: [], datasets: [{ label: 'Avg Response Time (ms)', data: [], borderColor: '#3b82f6', fill: false, tension: 0.25 }] },
-                options: { responsive: true, scales: { y: { beginAtZero: true } } }
-            });
-            throughputChart = new Chart(throughputCtx, {
-                type: 'line',
-                data: { labels: [], datasets: [{ label: 'Throughput (req/s)', data: [], borderColor: '#8b5cf6', fill: false, tension: 0.25 }] },
-                options: { responsive: true, scales: { y: { beginAtZero: true } } }
-            });
-            memoryChart = new Chart(memoryCtx, {
-                type: 'line',
-                data: { labels: [], datasets: [{ label: 'Cache Memory (MB)', data: [], borderColor: '#06b6d4', fill: false, tension: 0.25 }] },
-                options: { responsive: true, scales: { y: { beginAtZero: true } } }
-            });
-        } catch (err) {
-            console.error('Failed to initialize charts:', err);
-        }
-    }
-
-    function updateCharts(data) {
-        if (!hitMissChart) return;
-
-        hitMissChart.data.datasets[0].data = [data.cache_hits ?? 0, data.cache_misses ?? 0];
-        hitMissChart.update();
-
-        const now = new Date().toLocaleTimeString();
-
-        responseTimeChart.data.labels.push(now);
-        responseTimeChart.data.datasets[0].data.push(data.avg_response_time_ms ?? 0);
-        if (responseTimeChart.data.labels.length > 30) {
-            responseTimeChart.data.labels.shift();
-            responseTimeChart.data.datasets[0].data.shift();
-        }
-        responseTimeChart.update();
-
-        throughputChart.data.labels.push(now);
-        throughputChart.data.datasets[0].data.push(data.throughput_rps ?? 0);
-        if (throughputChart.data.labels.length > 30) {
-            throughputChart.data.labels.shift();
-            throughputChart.data.datasets[0].data.shift();
-        }
-        throughputChart.update();
-
-        memoryChart.data.labels.push(now);
-        memoryChart.data.datasets[0].data.push(data.cache_memory_mb ?? 0);
-        if (memoryChart.data.labels.length > 30) {
-            memoryChart.data.labels.shift();
-            memoryChart.data.datasets[0].data.shift();
-        }
-        memoryChart.update();
+        hitRatioBar.style.width = `${Math.min(100, Math.max(0, Number(hitPct)))}%`;
+        hitRatioSummary.textContent = `${hitPct}% (${data.cache_hits ?? 0} HIT / ${data.cache_misses ?? 0} MISS)`;
+        proxyStatusSpan.textContent = data.status || 'healthy';
     }
 
     function updatePresetUrls(originHost, originPort) {
@@ -175,36 +104,31 @@
 
     async function refreshDashboard() {
         const stats = await fetchJson('/api/stats');
-        if (!stats) return;
+        if (!stats) {
+            proxyStatusSpan.textContent = 'offline';
+            return;
+        }
         updatePresetUrls(stats.origin_host, stats.origin_port);
         updateMetrics(stats);
-        updateCharts(stats);
-        nodeIdSpan.textContent = stats.node_id || 'node-1';
-        if (stats.policy) {
-            policyBadge.textContent = `Policy: ${stats.policy}`;
-            policySelect.value = stats.policy;
-        }
         await loadCacheTable();
     }
 
-    // Mini-browser logic (routes through C++ Proxy Server via /proxy?url=...)
+    // Request Tester: forwards GET request through the C++ Proxy Server (/proxy?url=...)
     async function performRequest() {
-        const method = methodSelect.value;
         const url = urlInput.value.trim();
-        if (!url) return alert('Please enter a URL');
+        if (!url) return alert('Please enter an HTTP URL');
 
         const proxyFetchUrl = `${API_BASE}/proxy?url=${encodeURIComponent(url)}`;
-        const opts = { method, headers: { 'X-Proxy-Client': 'mini-browser' } };
         const start = performance.now();
         let res;
         try {
-            res = await fetch(proxyFetchUrl, opts);
+            res = await fetch(proxyFetchUrl, { method: 'GET' });
         } catch (e) {
             alert('Request failed: ' + e.message);
             return;
         }
         const latency = performance.now() - start;
-        const text = method === 'HEAD' ? '(HEAD request - no body)' : await res.text();
+        const text = await res.text();
 
         const cacheHeader = res.headers.get('X-Proxy-Cache') || 'BYPASS';
         const serverLatency = res.headers.get('X-Response-Time-ms');
@@ -212,9 +136,6 @@
         const badgeClass = {
             'HIT': 'badge-hit',
             'MISS': 'badge-miss',
-            'MISS (REFRESHED)': 'badge-miss',
-            'REVALIDATED': 'badge-reval',
-            'PEER_HIT': 'badge-peer',
             'BYPASS': 'badge-bypass',
             'ORIGIN_ERROR': 'badge-error',
             'BLOCKED': 'badge-error'
@@ -245,15 +166,13 @@
         item.addEventListener('click', () => {
             navItems.forEach(i => i.classList.remove('active'));
             item.classList.add('active');
-            const tab = item.dataset.tab + '-tab';
-            switchTab(tab);
+            switchTab(item.dataset.tab + '-tab');
         });
     });
 
     document.querySelectorAll('.preset-pill').forEach(p => {
         p.addEventListener('click', () => {
-            const targetUrl = p.dataset.url || `${originBaseUrl}${p.dataset.path || '/'}`;
-            urlInput.value = targetUrl;
+            urlInput.value = p.dataset.url || `${originBaseUrl}${p.dataset.path || '/'}`;
         });
     });
 
@@ -283,13 +202,6 @@
         await refreshDashboard();
     });
 
-    policySelect.addEventListener('change', async () => {
-        const type = policySelect.value;
-        await fetchJson(`/api/cache/policy?type=${type}`);
-        policyBadge.textContent = `Policy: ${type}`;
-        await refreshDashboard();
-    });
-
     async function loadCacheTable() {
         const entries = await fetchJson('/api/cache');
         if (!entries) return;
@@ -298,7 +210,7 @@
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td>${escapeHtml(e.key)}</td>
-                <td>${e.is_expired ? 'Expired' : 'Valid'}</td>
+                <td>${e.is_expired ? 'Expired' : 'Fresh'}</td>
                 <td>${e.age_seconds}</td>
                 <td>${e.ttl_seconds}</td>
                 <td>${(e.memory_bytes / 1024).toFixed(2)}</td>
@@ -308,7 +220,6 @@
         });
     }
 
-    initCharts();
     refreshDashboard();
     setInterval(refreshDashboard, 5000);
 })();

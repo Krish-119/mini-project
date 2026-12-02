@@ -6,20 +6,8 @@
 #include <mutex>
 #include <chrono>
 #include <string>
-#include <sstream>
 #include <deque>
 #include <algorithm>
-
-struct CacheMetrics {
-    std::atomic<uint64_t> hits{0};
-    std::atomic<uint64_t> misses{0};
-    std::atomic<uint64_t> revalidations{0};
-    std::atomic<uint64_t> evictions{0};
-    std::atomic<uint64_t> expired_count{0};
-    std::atomic<uint64_t> memory_bytes{0};
-    std::atomic<size_t> entry_count{0};
-    std::atomic<uint64_t> bytes_served{0};
-};
 
 class MetricsEngine {
 private:
@@ -29,21 +17,25 @@ private:
     std::atomic<uint64_t> rejected_requests_503_{0};
     std::atomic<uint64_t> total_errors_{0};
 
-    // Concurrency stats
+    // Concurrency & worker pool stats
     std::atomic<size_t> active_connections_{0};
+    std::atomic<size_t> total_workers_{8};
     std::atomic<size_t> active_workers_{0};
-    std::atomic<size_t> idle_workers_{0};
+    std::atomic<size_t> idle_workers_{8};
     std::atomic<size_t> current_queue_length_{0};
     std::atomic<size_t> queue_capacity_{100};
     std::atomic<double> avg_queue_wait_ms_{0.0};
 
-    // Cache metrics per policy
-    CacheMetrics lru_metrics_;
-    CacheMetrics lfu_metrics_;
-    std::string current_policy_ = "LRU";
+    // LRU Cache stats
+    std::atomic<uint64_t> cache_hits_{0};
+    std::atomic<uint64_t> cache_misses_{0};
+    std::atomic<uint64_t> cache_evictions_{0};
+    std::atomic<uint64_t> cache_expired_{0};
+    std::atomic<uint64_t> cache_memory_bytes_{0};
+    std::atomic<size_t> cache_entries_{0};
+    std::atomic<uint64_t> cache_bytes_served_{0};
 
     // Runtime configuration metadata for dashboard
-    std::string node_id_ = "node-1";
     std::string origin_host_ = "127.0.0.1";
     int origin_port_ = 9000;
     size_t max_cache_entries_ = 1000;
@@ -67,14 +59,6 @@ public:
         return inst;
     }
 
-    void set_current_policy(const std::string& policy) {
-        current_policy_ = policy;
-    }
-
-    std::string get_current_policy() const {
-        return current_policy_;
-    }
-
     void set_queue_capacity(size_t cap) {
         queue_capacity_.store(cap);
     }
@@ -83,11 +67,11 @@ public:
         idle_workers_.store(idle);
     }
 
-    void set_runtime_info(const std::string& node_id, const std::string& origin_host, int origin_port,
-                          size_t max_cache_entries, size_t max_cache_memory_mb) {
-        node_id_ = node_id;
+    void set_runtime_info(const std::string& origin_host, int origin_port,
+                          size_t total_workers, size_t max_cache_entries, size_t max_cache_memory_mb) {
         origin_host_ = origin_host;
         origin_port_ = origin_port;
+        total_workers_.store(total_workers);
         max_cache_entries_ = max_cache_entries;
         max_cache_memory_mb_ = max_cache_memory_mb;
     }
@@ -105,8 +89,7 @@ public:
         std::lock_guard<std::mutex> lock(latency_mutex_);
         auto now = std::chrono::steady_clock::now();
         request_timestamps_.push_back(now);
-        // keep timestamps within last 10 seconds for RPS calculation
-        while (!request_timestamps_.empty() && 
+        while (!request_timestamps_.empty() &&
                std::chrono::duration_cast<std::chrono::seconds>(now - request_timestamps_.front()).count() > 10) {
             request_timestamps_.pop_front();
         }
@@ -118,55 +101,25 @@ public:
     }
 
     void record_cache_hit(uint64_t bytes) {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.hits++;
-            lfu_metrics_.bytes_served += bytes;
-        } else {
-            lru_metrics_.hits++;
-            lru_metrics_.bytes_served += bytes;
-        }
+        cache_hits_++;
+        cache_bytes_served_ += bytes;
     }
 
     void record_cache_miss() {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.misses++;
-        } else {
-            lru_metrics_.misses++;
-        }
-    }
-
-    void record_cache_revalidation() {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.revalidations++;
-        } else {
-            lru_metrics_.revalidations++;
-        }
+        cache_misses_++;
     }
 
     void record_cache_eviction() {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.evictions++;
-        } else {
-            lru_metrics_.evictions++;
-        }
+        cache_evictions_++;
     }
 
     void record_cache_expired() {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.expired_count++;
-        } else {
-            lru_metrics_.expired_count++;
-        }
+        cache_expired_++;
     }
 
     void update_cache_storage(size_t entries, uint64_t memory_bytes) {
-        if (current_policy_ == "LFU") {
-            lfu_metrics_.entry_count.store(entries);
-            lfu_metrics_.memory_bytes.store(memory_bytes);
-        } else {
-            lru_metrics_.entry_count.store(entries);
-            lru_metrics_.memory_bytes.store(memory_bytes);
-        }
+        cache_entries_.store(entries);
+        cache_memory_bytes_.store(memory_bytes);
     }
 
     void record_rejected_request() {
@@ -216,20 +169,9 @@ public:
         return sum / response_times_ms_.size();
     }
 
-    double get_p95_latency() const {
-        std::lock_guard<std::mutex> lock(latency_mutex_);
-        if (response_times_ms_.empty()) return 0.0;
-        std::vector<double> sorted(response_times_ms_.begin(), response_times_ms_.end());
-        std::sort(sorted.begin(), sorted.end());
-        size_t idx = static_cast<size_t>(sorted.size() * 0.95);
-        if (idx >= sorted.size()) idx = sorted.size() - 1;
-        return sorted[idx];
-    }
-
     double get_throughput_rps() const {
         std::lock_guard<std::mutex> lock(latency_mutex_);
         auto now = std::chrono::steady_clock::now();
-        // Count timestamps in the last 5 seconds
         size_t count = 0;
         for (const auto& tp : request_timestamps_) {
             if (std::chrono::duration_cast<std::chrono::seconds>(now - tp).count() <= 5) {
