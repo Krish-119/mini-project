@@ -114,21 +114,36 @@
     }
 
     // Request Tester: forwards GET request through the C++ Proxy Server (/proxy?url=...)
+    let previewUrl;
+    let pending = false;
+
     async function performRequest() {
+        if (pending) return;
+        pending = true;
+        goBtn.disabled = true;
+        try {
+            await sendRequest();
+        } catch (error) {
+            alert('Request failed: ' + error.message);
+        } finally {
+            pending = false;
+            goBtn.disabled = false;
+        }
+    }
+
+    async function sendRequest() {
         const url = urlInput.value.trim();
         if (!url) return alert('Please enter an HTTP URL');
 
         const proxyFetchUrl = `${API_BASE}/proxy?url=${encodeURIComponent(url)}`;
         const start = performance.now();
-        let res;
-        try {
-            res = await fetch(proxyFetchUrl, { method: 'GET' });
-        } catch (e) {
-            alert('Request failed: ' + e.message);
-            return;
-        }
+        // Always reach Laptop 2 so repeated sends measure the proxy cache.
+        const res = await fetch(proxyFetchUrl, { cache: 'no-store' });
+        const body = await res.blob();
         const latency = performance.now() - start;
-        const text = await res.text();
+        const type = body.type.split(';')[0].trim();
+        const isText = type.startsWith('text/') || type === 'application/json' || type === 'application/javascript';
+        const text = isText ? await body.text() : `${type || 'Binary file'} · ${body.size} bytes`;
 
         const cacheHeader = res.headers.get('X-Proxy-Cache') || 'BYPASS';
         const serverLatency = res.headers.get('X-Response-Time-ms');
@@ -144,7 +159,44 @@
         const displayLatency = serverLatency ? `${parseFloat(serverLatency).toFixed(2)} ms (proxy)` : `${latency.toFixed(1)} ms`;
         browserBadges.innerHTML = `<span class="badge ${badgeClass}">${escapeHtml(cacheHeader)}</span> <span class="badge badge-${status}">${status}</span> <span class="badge">${escapeHtml(displayLatency)}</span>`;
 
-        previewFrame.srcdoc = text;
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+        const doc = document.implementation.createHTMLDocument('');
+        if (type === 'text/html') {
+            const target = new URL(url, API_BASE);
+            if (target.pathname.startsWith('/campus/')) {
+                // Resolve relative assets through the proxy gateway, never directly on Laptop 3.
+                const base = doc.createElement('base');
+                base.href = API_BASE + target.pathname;
+                previewFrame.srcdoc = base.outerHTML + text;
+            } else {
+                previewFrame.srcdoc = text;
+            }
+        } else {
+            const element = doc.createElement(type.startsWith('image/') ? 'img' : 'pre');
+            if (element.tagName === 'IMG') {
+                // A sandboxed preview has an opaque origin. Embed the image bytes locally.
+                element.src = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(reader.result);
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(body);
+                });
+                element.style.maxWidth = '100%';
+                element.alt = text;
+            } else {
+                element.textContent = text;
+            }
+            previewFrame.srcdoc = element.outerHTML;
+        }
+        if (!isText) {
+            if (!previewUrl) previewUrl = URL.createObjectURL(body);
+            const link = document.createElement('a');
+            link.href = previewUrl;
+            link.download = new URL(url, API_BASE).pathname.split('/').pop() || 'download';
+            link.textContent = 'Download (' + body.size + ' bytes)';
+            browserBadges.append(' ', link);
+        }
         rawView.textContent = text;
 
         headersTableBody.innerHTML = '';
